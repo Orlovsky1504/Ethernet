@@ -12,6 +12,8 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import core
 import speed
+import update
+import watch
 import winnet
 import wlan
 from etw import TrafficMonitor
@@ -25,6 +27,14 @@ FREE_MINUTES = 60
 DATA = os.path.join(os.environ.get("APPDATA", "."), "TrafficGuard", "state.json")
 
 
+def duration(seconds):
+    seconds = int(seconds)
+    hours, minutes = seconds // 3600, seconds % 3600 // 60
+    if hours:
+        return f"{hours} ч {minutes} мин"
+    return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
+
+
 class App:
     def __init__(self, root, data_path=DATA):
         self.root = root
@@ -32,6 +42,19 @@ class App:
         self.retry_unblock = 0.0
         self.retry_pause = {}    # name -> when to try to lift a pause again
         self.retry_block = {}    # name -> when to try a failed limit block again
+        self.retry_paths = {}    # name -> when to try to cover a new path again
+        # A block that failed before the last exit is still owed today.
+        self.retry_block.update(
+            (name, 0.0) for name, day in self.store.data.get("retry", {}).items()
+            if day == core.today())
+        self.store.data.pop("retry", None)
+        if self.retry_block:
+            self.store.data["retry"] = dict.fromkeys(self.retry_block, core.today())
+        self.store.prune_paths()
+        self.firewall_off = []
+        self.firewall_checked = self.monitor_tried = float("-inf")
+        self.watching = None     # stop event of the connection watcher
+        self.outages = watch.Outages()
         self.mini = self.menu = self.notice = None
         self.pids = {}           # pid -> (name, time of lookup)
         self.paths = self.store.data.setdefault("paths", {})  # name -> exe paths
@@ -69,6 +92,10 @@ class App:
                 f"файла: {self.store.damaged_copy}\nПроверьте правила TrafficGuard_* "
                 "в брандмауэре Windows.")
         root.protocol("WM_DELETE_WINDOW", self.close)
+        if self.store.data.get("watch"):
+            self.start_watch()
+        if os.name == "nt" and self.store.data.get("autostart"):
+            self.verify_autostart()
         self.tick()
 
     # ----- window layout -----------------------------------------------
@@ -102,6 +129,8 @@ class App:
             side, style="Nav.TButton", command=self.toggle_autostart)
         self.autostart_button.pack(side="bottom", fill="x")
         self.update_autostart_button()
+        ttk.Button(side, style="Nav.TButton", text="↻ Обновления",
+                   command=self.check_update).pack(side="bottom", fill="x")
         ttk.Button(side, style="Nav.TButton", text="▣ Мини-окно",
                    command=self.show_mini).pack(side="bottom", fill="x")
         self.status = ttk.Label(side, style="Side.TLabel")
@@ -296,8 +325,11 @@ class App:
             current, down, up = self.collect()
             self.speed = {k: v / elapsed for k, v in current.items()}
             self.samples.append((down / elapsed, up / elapsed))
+            self.check_monitor()
+            self.check_firewall()
             self.check_limits()
             self.check_pauses()
+            self.cover_new_paths()
             self.check_total()
             self.refresh()
             if self.page == "history":
@@ -308,6 +340,53 @@ class App:
                 self.root.after(0, self.jobs.get())
         finally:  # one failure must not stop the accounting for good
             self.after_id = self.root.after(1000, self.tick)
+
+    def check_monitor(self):
+        """Restart a monitoring session that was stopped from outside."""
+        now = time.monotonic()
+        if self.monitor.alive() or now - self.monitor_tried < 60:
+            return
+        self.monitor_tried = now
+        try:
+            self.monitor.stop()
+            self.monitor.start()
+        except OSError:
+            pass  # the status line keeps saying that nothing is counted
+
+    def check_firewall(self):
+        now = time.monotonic()
+        if os.name != "nt" or now - self.firewall_checked < 15:
+            return
+        self.firewall_checked = now
+        self.firewall_off = winnet.firewall_off()
+
+    def firewall_warning(self):
+        if not self.firewall_off:
+            return ""
+        return ("Брандмауэр Windows выключен (" + ", ".join(self.firewall_off)
+                + "): блокировки там не действуют.")
+
+    def cover_new_paths(self):
+        """A pause or limit block also holds for a copy that appeared later.
+
+        Programs that update themselves move to a new folder, and the rule of
+        the old path would no longer stop them.
+        """
+        held = {*self.store.data.get("pause", {}),
+                *self.store.data.get("auto_blocked", {})}
+        for name in held:
+            if (self.new_paths(name)
+                    and time.monotonic() >= self.retry_paths.get(name, 0)):
+                if self.block(name):
+                    self.retry_paths[name] = time.monotonic() + 60
+
+    def queue_retry(self, name):
+        self.retry_block[name] = time.monotonic() + 60
+        self.store.data.setdefault("retry", {})[name] = core.today()
+
+    def drop_retry(self, name):
+        self.retry_block.pop(name, None)
+        self.store.data.get("retry", {}).pop(name, None)
 
     def new_paths(self, name):
         """Copies of a blocked program that no firewall rule covers yet."""
@@ -395,7 +474,7 @@ class App:
             self.cards["limit"].show(f"{share:.0f}%", f"из {core.human(mb * 1024 * 1024)}",
                                      self.theme.c[color])
         else:
-            self.cards["limit"].show("—", "нажмите, чтобы задать")
+            self.cards["limit"].show("—", "задать лимит")
         month = self.store.month()
         used = self.store.month_used()
         if month["mb"]:
@@ -404,18 +483,31 @@ class App:
                      "warn" if share >= 80 else "text")
             self.cards["month"].show(
                 core.human(used),
-                f"{share:.0f}% из {core.human(month['mb'] * 1024 * 1024)}",
-                self.theme.c[color])
+                f"{share:.0f}% из {core.human(month['mb'] * 1024 * 1024)}"
+                + self.forecast_line(), self.theme.c[color])
         else:
-            self.cards["month"].show(core.human(used), "задать лимит",
-                                     self.theme.c["text"])
+            self.cards["month"].show(
+                core.human(used), "задать лимит" + self.forecast_line(),
+                self.theme.c["text"])
         if self.mini:
             self.mini.show(down, up, sent + received)
         self.speed_chart.show(self.samples)
         alive = self.monitor.alive()
-        self.status.config(
-            text="● Мониторинг идёт" if alive else "⚠ Мониторинг не работает",
-            foreground=self.theme.c["accent" if alive else "danger"])
+        text = "● Мониторинг идёт" if alive else "⚠ Мониторинг не работает"
+        color = "accent" if alive else "danger"
+        if self.firewall_off and self.store.data["blocked"]:
+            text += "\n⚠ Брандмауэр выключен"
+            color = "danger"
+        self.status.config(text=text, foreground=self.theme.c[color])
+
+    def forecast_line(self):
+        found = self.store.forecast()
+        if not found:
+            return ""
+        if found["runs_out"]:
+            day = found["runs_out"]
+            return f"\nхватит до {day[8:]}.{day[5:7]}"
+        return f"\nпрогноз {core.human(found['total'])}"
 
     def update_actions(self):
         choice = self.tree.selection()
@@ -552,7 +644,7 @@ class App:
             initialvalue=month["mb"])
         if mb is None:
             return
-        day = simpledialog.askinteger(
+        day = month["day"] if not mb else simpledialog.askinteger(
             "Расчётный период", "С какого числа начинается месяц (1–31):",
             minvalue=1, maxvalue=31, parent=self.root,
             initialvalue=month["day"])
@@ -604,6 +696,38 @@ class App:
 
         self.background(work, done, failed=lambda text: messagebox.showerror(
             "Автозапуск", text))
+
+    def verify_autostart(self):
+        """The task may have been removed outside of the program."""
+        def work():
+            try:
+                if not winnet.autostart_enabled():
+                    self.jobs.put(forget)
+            except OSError:
+                pass  # keep what was last known
+
+        def forget():
+            self.store.data["autostart"] = False
+            self.save()
+            self.update_autostart_button()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def check_update(self):
+        def done(found):
+            if not found:
+                messagebox.showinfo(
+                    "Обновления", f"Версия {core.VERSION} — последняя.")
+            elif messagebox.askyesno(
+                    "Обновления", f"Вышла версия {found[0]}. Открыть страницу "
+                    "загрузки?"):
+                try:
+                    winnet.open_page(found[1])
+                except OSError as error:
+                    messagebox.showerror("Не удалось открыть", str(error))
+
+        self.background(update.newer, done, failed=lambda text:
+                        messagebox.showerror("Обновления", text))
 
     def double_click(self, event):
         if self.tree.identify_row(event.y):  # not on a column heading
@@ -722,6 +846,8 @@ class App:
             self.store.data.get("auto_blocked", {}).pop(name, None)
             self.store.data.get("pause", {}).pop(name, None)  # now permanent
             error = self.block(name)
+            if name in self.store.data["blocked"]:
+                self.drop_retry(name)
             self.refresh()
             if error:
                 messagebox.showerror("Не удалось заблокировать", error)
@@ -748,7 +874,7 @@ class App:
             "Лимит", "Блокировать автоматически при превышении?\n"
             "(«Нет» — только предупредить)")
         self.store.set_limit(name, mb, auto)
-        self.retry_block.pop(name, None)
+        self.drop_retry(name)
         # A block made by the old limit is lifted if the new one allows traffic.
         if name in self.store.data.get("auto_blocked", {}) and not (
                 auto and self.store.limit_reached(name)):
@@ -788,11 +914,13 @@ class App:
                     error = self.block(name)
                 if name not in blocked:
                     del auto[name]
-                    self.retry_block[name] = time.monotonic() + 60
+                    self.queue_retry(name)
             suffix = (" Доступ закрыт." if not error
                       and name in self.store.data["blocked"] else "")
             if error:
                 suffix += f"\n{error}"
+            if rule["block"] and self.firewall_off:
+                suffix += f"\n{self.firewall_warning()}"
             self.save()
             self.alert("Лимит превышен", f"{name}: больше {rule['mb']} МБ за сегодня.{suffix}")
         self.retry_failed_blocks()
@@ -809,16 +937,17 @@ class App:
                 self.store.data.setdefault("auto_blocked", {})[name] = core.today()
                 self.save()
             if not holds or name in self.store.data["blocked"]:
-                del self.retry_block[name]
+                self.drop_retry(name)
                 continue
             auto = self.store.data.setdefault("auto_blocked", {})
             auto[name] = core.today()
             self.block(name)
             if name in self.store.data["blocked"]:
-                del self.retry_block[name]
+                self.drop_retry(name)
+                self.save()
             else:
                 del auto[name]
-                self.retry_block[name] = time.monotonic() + 60
+                self.queue_retry(name)
 
     def alert(self, title, text):
         self.root.bell()
@@ -877,11 +1006,19 @@ class App:
         tools.pack(fill="x", pady=(px(12), 0))
         for text, style, command in (
                 ("Тест скорости", "Accent.TButton", self.speed_test),
-                ("Связь с роутером", "TButton", self.check_link)):
+                ("Связь с роутером", "TButton", self.check_link),
+                ("История замеров", "TButton", self.show_speed_tests)):
             ttk.Button(tools, text=text, style=style, command=command).pack(
                 side="left", padx=(0, px(8)))
         bar = ttk.Frame(frame)
-        bar.pack(fill="x", pady=(px(8), px(12)))
+        bar.pack(fill="x", pady=(px(8), 0))
+        watching = ttk.Frame(frame)
+        watching.pack(fill="x", pady=(px(8), px(12)))
+        self.watch_button = ttk.Button(watching, command=self.toggle_watch)
+        self.watch_button.pack(side="left", padx=(0, px(8)))
+        self.update_watch_button()
+        ttk.Button(watching, text="Журнал обрывов",
+                   command=self.show_outages).pack(side="left")
         for text, style, command in (
                 ("Проверить и выбрать лучший", "TButton", self.check_routes),
                 ("Подобрать MTU", "TButton", self.check_mtu),
@@ -951,9 +1088,92 @@ class App:
         self.background(speed.measure, self.speed_done)
 
     def speed_done(self, result):
+        earlier = [t[1] for t in self.store.data.get("speed_tests", [])]
+        self.store.add_speed_test(time.time(), result["mbit"], result["server"])
+        self.save()
         self.say(f"Скорость загрузки: {result['mbit']:.1f} Мбит/с "
                  f"({result['mbit'] / 8:.1f} МБ/с), сервер {result['server']}, "
                  f"израсходовано {core.human(result['bytes'])}.")
+        if earlier:
+            self.say(f"Среднее прошлых замеров ({len(earlier)}): "
+                     f"{sum(earlier) / len(earlier):.1f} Мбит/с.")
+
+    def show_speed_tests(self):
+        tests = self.store.data.get("speed_tests", [])
+        if not tests:
+            self.say("Замеров ещё не было.")
+            return
+        self.say("Замеры скорости:")
+        for when, mbit, server in tests:
+            stamp = time.strftime("%d.%m %H:%M", time.localtime(when))
+            self.say(f"  {stamp}  {mbit:.1f} Мбит/с, {server}")
+
+    # ----- connection watcher -------------------------------------------
+    def update_watch_button(self):
+        self.watch_button.config(
+            text="✓ Слежу за связью" if self.store.data.get("watch")
+            else "○ Следить за связью")
+
+    def toggle_watch(self):
+        on = not self.store.data.get("watch")
+        self.store.data["watch"] = on
+        if on:
+            self.start_watch()
+            self.say(f"Проверяю связь каждые {watch.INTERVAL} секунд, пока "
+                     "программа открыта.")
+        else:
+            self.stop_watch()
+            self.say("Слежение за связью выключено.")
+        self.save()
+        self.update_watch_button()
+
+    def start_watch(self):
+        stop = self.watching = threading.Event()
+        self.outages = watch.Outages()
+
+        def loop():
+            while not stop.is_set():
+                ok = watch.online()
+                self.jobs.put(lambda ok=ok, now=time.time():
+                              self.watch_result(stop, ok, now))
+                stop.wait(watch.INTERVAL)
+
+        threading.Thread(target=loop, daemon=True).start()
+
+    def stop_watch(self):
+        """Also records an outage that is still going on."""
+        if self.watching:
+            self.watching.set()
+            self.watching = None
+            self.record(self.outages.close(time.time()))
+
+    def watch_result(self, stop, ok, now):
+        if stop is self.watching:  # not a late answer of a stopped watcher
+            self.record(self.outages.feed(ok, now))
+
+    def record(self, event):
+        if not event:
+            return
+        clock = time.strftime("%H:%M:%S", time.localtime(event[1]))
+        if event[0] == "down":
+            self.say(f"{clock}  связь с интернетом пропала.")
+        else:
+            self.store.add_outage(event[1], event[2])
+            self.save()
+            self.say(f"{clock}  связи не было {duration(event[2] - event[1])}.")
+
+    def show_outages(self):
+        outages = self.store.data.get("outages", [])
+        if not outages:
+            self.say("Обрывов не записано." if self.store.data.get("watch")
+                     else "Обрывов не записано. Включите «Следить за связью».")
+            return
+        total = sum(end - start for start, end in outages)
+        self.say(f"Обрывов: {len(outages)}, всего без связи {duration(total)}. "
+                 "Последние:")
+        for start, end in outages[-20:]:
+            stamp = time.strftime("%d.%m %H:%M:%S", time.localtime(start))
+            self.say(f"  {stamp}  {duration(end - start)}")
 
     def check_link(self):
         if self.busy:
@@ -989,6 +1209,9 @@ class App:
             self.say(line)
 
     def check_routes(self):
+        if self.busy:
+            self.say("Подождите, идёт предыдущая операция…")
+            return
         self.say("Измеряю (около минуты в худшем случае)…")
 
         def work():
@@ -1043,6 +1266,9 @@ class App:
         self.background(work, lambda _: self.say(f"Основное: {chosen['name']}."))
 
     def check_mtu(self):
+        if self.busy:
+            self.say("Подождите, идёт предыдущая операция…")
+            return
         self.say("Подбираю MTU…")
 
         def work():
@@ -1134,6 +1360,7 @@ class App:
             self.monitor.stop()  # also delivers what is still buffered
         finally:
             try:
+                self.stop_watch()
                 self.collect()  # the traffic since the last tick
                 self.save()
             finally:

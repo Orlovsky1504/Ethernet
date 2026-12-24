@@ -1,13 +1,16 @@
 import ctypes as C
 import datetime
 import http.server
+import io
 import json
 import os
+import socket
 import struct
 import subprocess
 import tempfile
 import threading
 import time
+import tkinter as tk
 import types
 import unittest
 from unittest import mock
@@ -16,6 +19,8 @@ import core
 import etw
 import main
 import speed
+import update
+import watch
 import winnet
 import wlan
 
@@ -273,6 +278,7 @@ class AppTests(unittest.TestCase):
         self.app.paths = self.app.store.data.setdefault("paths", {})
         self.app.pids, self.app.retry_unblock, self.app.saved = {}, 0.0, 0.0
         self.app.retry_pause, self.app.retry_block, self.app.mini = {}, {}, None
+        self.app.firewall_off, self.app.watching = [], None
         self.app.refresh = mock.Mock()
         self.app.selected = lambda: "a.exe"
         self.app.root = mock.Mock()
@@ -585,6 +591,216 @@ class NewToolsTests(unittest.TestCase):
                                    max_bytes=4 * 1024 * 1024)
         self.assertLess(result["bytes"], 6 * 1024 * 1024)
 
+
+
+class ForecastTests(unittest.TestCase):
+    def store(self, days, limit=0, start=1):
+        store = core.Store(os.path.join(tempfile.mkdtemp(), "s.json"))
+        store.set_month_limit(limit, start)
+        for day in days:
+            store.add("a.exe", 0, 1024 * 1024, day=day)
+        return store
+
+    def test_needs_some_days(self):
+        self.assertIsNone(self.store([]).forecast("2026-04-05"))
+        self.assertIsNone(self.store(["2026-04-04"]).forecast("2026-04-05"))
+
+    def test_pace_is_counted_from_the_first_day_with_data(self):
+        days = ["2026-04-11", "2026-04-12", "2026-04-13", "2026-04-14"]
+        found = self.store(days).forecast("2026-04-14")
+        # 1 MB a day, 16 days left in April after the 14th
+        self.assertEqual(found, {"total": 20 * 1024 * 1024, "runs_out": None})
+
+    def test_day_on_which_the_limit_runs_out(self):
+        days = ["2026-04-01", "2026-04-02", "2026-04-03"]
+        self.assertEqual(self.store(days, 10).forecast("2026-04-03")["runs_out"],
+                         "2026-04-10")
+        self.assertIsNone(self.store(days, 31).forecast("2026-04-03")["runs_out"])
+        self.assertIsNone(self.store(days, 2).forecast("2026-04-03")["runs_out"])
+
+    def test_period_that_starts_on_the_31st(self):
+        days = ["2026-02-28", "2026-03-01", "2026-03-02"]
+        found = self.store(days, start=31).forecast("2026-03-02")
+        # the period runs from 28 February to 30 March
+        self.assertEqual(found["total"], 31 * 1024 * 1024)
+
+
+class WatchTests(unittest.TestCase):
+    def test_one_failure_is_not_an_outage(self):
+        outages = watch.Outages()
+        self.assertIsNone(outages.feed(False, 0))
+        self.assertIsNone(outages.feed(True, 5))
+
+    def test_outage_has_start_and_end(self):
+        outages = watch.Outages()
+        self.assertIsNone(outages.feed(False, 10))
+        self.assertEqual(outages.feed(False, 15), ("down", 10))
+        self.assertIsNone(outages.feed(False, 20))
+        self.assertEqual(outages.feed(True, 25), ("up", 10, 25))
+
+    def test_sleep_is_not_counted(self):
+        outages = watch.Outages()
+        outages.feed(False, 10)
+        outages.feed(False, 15)
+        self.assertEqual(outages.feed(True, 9000), ("up", 10, 15))
+
+    def test_online_needs_only_one_server(self):
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        good = server.getsockname()
+        closed = socket.socket()
+        closed.bind(("127.0.0.1", 0))
+        bad = closed.getsockname()
+        closed.close()
+        try:
+            self.assertTrue(watch.online((bad, good), 1))
+            self.assertFalse(watch.online((bad,), 1))
+        finally:
+            server.close()
+
+
+class UpdateTests(unittest.TestCase):
+    def answer(self, value):
+        return mock.patch("urllib.request.urlopen",
+                          return_value=io.BytesIO(json.dumps(value).encode()))
+
+    def test_only_a_newer_release_is_reported(self):
+        for tag, found in (("v1.10.0", "1.10.0"), ("v1.4.0", None), ("v1.3.9", None)):
+            with self.answer({"tag_name": tag, "html_url": "file:///evil"}):
+                result = update.newer("1.4.0")
+            self.assertEqual(result and result[0], found)
+            if found:
+                self.assertTrue(result[1].startswith("https://github.com/"))
+
+    def test_unexpected_answers_are_errors(self):
+        for value in ([], {}, {"tag_name": "latest"}, {"tag_name": "v1.2.3&calc"}):
+            with self.answer(value):
+                self.assertRaises(ValueError, update.newer, "1.4.0")
+
+
+class Version14Tests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+        self.state = os.path.join(folder.name, "state.json")
+        self.program = os.path.join(folder.name, "a.exe")
+        open(self.program, "w").close()
+        self.app = self.open()
+
+    def open(self):
+        root = tk.Tk()
+        root.withdraw()
+        with mock.patch.object(main.TrafficMonitor, "start"):
+            app = main.App(root, data_path=self.state)
+        app.paths["a.exe"] = [self.program]
+        self.addCleanup(self.destroy, app)
+        return app
+
+    def destroy(self, app):
+        app.stop_watch()
+        try:
+            app.root.after_cancel(app.after_id)
+            app.root.destroy()
+        except tk.TclError:
+            pass
+
+    def over_limit(self):
+        self.app.store.set_limit("a.exe", 1, True)
+        self.app.store.add("a.exe", 2_000_000, 0)
+        with mock.patch.object(main.winnet, "block", side_effect=OSError("no")), \
+                mock.patch.object(main.winnet, "is_blocked", return_value=False):
+            self.app.check_limits()
+
+    def test_failed_limit_block_is_retried_after_a_restart(self):
+        self.over_limit()
+        self.app.save()
+        with mock.patch.object(main.winnet, "block") as block:
+            again = self.open()  # the first tick retries
+        block.assert_called_once_with(self.program)
+        self.assertIn("a.exe", again.store.data["auto_blocked"])
+        self.assertEqual(again.store.data["retry"], {})
+
+    def test_manual_block_cancels_the_retry(self):
+        self.over_limit()
+        with mock.patch.object(main.messagebox, "askyesno", return_value=True), \
+                mock.patch.object(main.winnet, "block"), \
+                mock.patch.object(self.app, "selected", return_value="a.exe"):
+            self.app.block_selected()
+        self.assertEqual((self.app.retry_block, self.app.store.data["retry"]), ({}, {}))
+
+    def test_pause_covers_a_new_path(self):
+        with mock.patch.object(main.winnet, "block"):
+            self.app.start_pause("a.exe", 60)
+        moved = os.path.join(self.folder, "new.exe")
+        open(moved, "w").close()
+        self.app.paths["a.exe"].append(moved)
+        with mock.patch.object(main.winnet, "block") as block, \
+                mock.patch.object(main.winnet, "is_blocked", return_value=True):
+            self.app.cover_new_paths()
+        block.assert_called_once_with(moved)
+        self.assertIn("a.exe", self.app.store.data["pause"])
+
+    def test_permanent_block_is_left_to_the_user(self):
+        self.app.store.data["blocked"]["a.exe"] = ["/old/a.exe"]
+        with mock.patch.object(main.winnet, "block") as block:
+            self.app.cover_new_paths()
+        block.assert_not_called()
+
+    def test_stopped_monitor_is_restarted_once_a_minute(self):
+        monitor = self.app.monitor = mock.Mock()
+        monitor.alive.return_value = False
+        self.app.monitor_tried = float("-inf")
+        self.app.check_monitor()
+        self.app.check_monitor()
+        monitor.start.assert_called_once()
+
+    def test_outage_in_progress_is_saved_when_watching_stops(self):
+        with mock.patch.object(main.watch, "online", return_value=False):
+            self.app.toggle_watch()
+        stop = self.app.watching
+        now = time.time()
+        self.app.watch_result(stop, False, now - 30)
+        self.app.watch_result(stop, False, now - 25)
+        self.app.toggle_watch()
+        self.app.watch_result(stop, False, now)  # late answer
+        outages = core.Store(self.state).data["outages"]
+        self.assertEqual(len(outages), 1)
+        self.assertAlmostEqual(outages[0][1] - outages[0][0], 30, delta=2)
+        self.app.show_outages()
+        self.assertIn("Обрывов: 1", "\n".join(self.app.log_lines))
+
+    def test_speed_tests_are_kept(self):
+        for mbit in range(25):
+            self.app.speed_done({"mbit": mbit, "server": "x", "bytes": 1})
+        tests = core.Store(self.state).data["speed_tests"]
+        self.assertEqual((len(tests), tests[-1][1]), (core.KEEP_SPEED_TESTS, 24))
+        self.app.show_speed_tests()
+
+    def test_damaged_new_sections_are_cleaned(self):
+        with open(self.state, "w", encoding="utf-8") as f:
+            json.dump({"speed_tests": [[1, 2.5, "s"], [1, "x", "s"], 5],
+                       "outages": [[5, 9], [9, 5], "x"], "watch": "yes",
+                       "retry": {"a.exe": 1}}, f)
+        store = core.Store(self.state)
+        self.assertEqual(store.data["speed_tests"], [[1, 2.5, "s"]])
+        self.assertEqual(store.data["outages"], [[5, 9]])
+        self.assertNotIn("watch", store.data)
+        self.assertEqual(store.data["retry"], {})
+
+    def test_unused_paths_are_forgotten(self):
+        store = self.app.store
+        store.data["paths"] = {"gone.exe": ["g"], "kept.exe": ["k"]}
+        store.add("kept.exe", 1, 1)
+        store.prune_paths()
+        self.assertEqual(list(store.data["paths"]), ["kept.exe"])
+
+    def test_removing_the_month_limit_asks_one_question(self):
+        with mock.patch.object(main.simpledialog, "askinteger",
+                               return_value=0) as ask:
+            self.app.month_limit()
+        ask.assert_called_once()
 
 if __name__ == "__main__":
     unittest.main()
