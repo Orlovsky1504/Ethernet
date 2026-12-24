@@ -19,6 +19,9 @@ import wlan
 from etw import TrafficMonitor
 
 
+sys.stdout.reconfigure(encoding="utf-8")  # the report has Cyrillic text
+
+
 def step(text):
     print("ok:", text, flush=True)
 
