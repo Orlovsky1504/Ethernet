@@ -1,4 +1,5 @@
 """TrafficGuard: desktop traffic monitor and connection optimizer."""
+import collections
 import ctypes
 import os
 import queue
@@ -12,6 +13,8 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 import core
 import winnet
 from etw import TrafficMonitor
+from theme import Theme
+from widgets import Card, DaysChart, SpeedChart, TopChart
 
 TARGETS = ("1.1.1.1", "8.8.8.8", "77.88.8.8")
 DATA = os.path.join(os.environ.get("APPDATA", "."), "TrafficGuard", "state.json")
@@ -30,12 +33,22 @@ class App:
         self.last = self.saved = time.monotonic()
         self.monitor = TrafficMonitor()
 
+        self.samples = collections.deque(maxlen=SpeedChart.POINTS)
+        self.log_lines = []
+        self.page = "traffic"
+        self.sort = ("today", True)  # column, descending
+        self.history_days = 7
+        self.after_id = None
+        self.search = tk.StringVar(master=root)
+        self.search.trace_add("write", lambda *_: self.refresh())
+
         root.title(f"TrafficGuard {core.VERSION}")
-        root.geometry("900x560")
-        tabs = ttk.Notebook(root)
-        tabs.pack(fill="both", expand=True)
-        self.build_traffic(tabs)
-        self.build_route(tabs)
+        self.build()
+        px = self.theme.px
+        width = min(px(1120), root.winfo_screenwidth() - px(40))
+        height = min(px(740), root.winfo_screenheight() - px(80))
+        root.geometry(f"{width}x{height}")
+        root.minsize(min(px(980), width), min(px(640), height))
 
         try:
             self.monitor.start()
@@ -49,32 +62,164 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.tick()
 
-    # ----- traffic tab -------------------------------------------------
-    def build_traffic(self, tabs):
-        frame = ttk.Frame(tabs, padding=8)
-        tabs.add(frame, text="Трафик")
-        self.summary = ttk.Label(frame, font=("Segoe UI", 11, "bold"))
-        self.summary.pack(anchor="w", pady=(0, 6))
+    # ----- window layout -----------------------------------------------
+    def build(self):
+        """(Re)create all widgets; also used to switch the theme."""
+        for child in self.root.winfo_children():
+            child.destroy()
+        self.theme = Theme(self.root, self.store.data.get("theme", "dark"))
+        px = self.theme.px
+        side = ttk.Frame(self.root, style="Side.TFrame", padding=px(12))
+        side.pack(side="left", fill="y")
+        ttk.Label(side, text="TrafficGuard", style="Logo.TLabel").pack(
+            anchor="w", pady=(px(4), px(18)), padx=px(4))
+        self.pages, self.nav = {}, {}
+        body = ttk.Frame(self.root, padding=px(18))
+        body.pack(side="left", fill="both", expand=True)
+        for key, title, make in (("traffic", "Трафик", self.build_traffic),
+                                 ("history", "История", self.build_history),
+                                 ("route", "Подключение", self.build_route)):
+            self.nav[key] = ttk.Button(side, text=title, width=15,
+                                       command=lambda k=key: self.show_page(k))
+            self.nav[key].pack(fill="x", pady=px(2))
+            self.pages[key] = ttk.Frame(body)
+            make(self.pages[key])
+        ttk.Button(side, style="Nav.TButton", command=self.toggle_theme,
+                   text="☀ Светлая тема" if self.theme.name == "dark"
+                   else "☾ Тёмная тема").pack(side="bottom", fill="x")
+        self.status = ttk.Label(side, style="Side.TLabel")
+        self.status.pack(side="bottom", anchor="w", pady=px(8), padx=px(4))
+        self.show_page(self.page)
+        if os.name == "nt":
+            try:
+                self.root.update_idletasks()
+                winnet.dark_title_bar(self.root.winfo_id(), self.theme.name == "dark")
+            except (OSError, AttributeError):
+                pass  # cosmetic only
 
-        columns = (("app", "Программа", 190), ("speed", "Сейчас", 90),
-                   ("down", "Скачано", 90), ("up", "Отдано", 90),
-                   ("limit", "Лимит/день", 90), ("note", "Примечание", 280))
-        self.tree = ttk.Treeview(frame, show="headings",
-                                 columns=[c[0] for c in columns])
-        for key, title, width in columns:
-            self.tree.heading(key, text=title)
-            self.tree.column(key, width=width)
-        self.tree.tag_configure("blocked", foreground="#b00020")
-        self.tree.pack(fill="both", expand=True)
+    def show_page(self, key):
+        self.page = key
+        for name, frame in self.pages.items():
+            frame.pack_forget()
+            self.nav[name].config(
+                style="Active.Nav.TButton" if name == key else "Nav.TButton")
+        self.pages[key].pack(fill="both", expand=True)
+        if key == "history":
+            self.refresh_history()
+
+    def toggle_theme(self):
+        self.store.data["theme"] = "light" if self.theme.name == "dark" else "dark"
+        self.save()
+        self.build()
+        self.refresh()
+
+    def heading(self, frame, title, subtitle):
+        ttk.Label(frame, text=title, style="Title.TLabel").pack(anchor="w")
+        ttk.Label(frame, text=subtitle, style="Muted.TLabel").pack(
+            anchor="w", pady=(0, self.theme.px(12)))
+
+    def build_traffic(self, frame):
+        px = self.theme.px
+        self.heading(frame, "Трафик сегодня",
+                     "Учёт идёт, пока программа открыта. Содержимое пакетов не читается.")
+        cards = ttk.Frame(frame)
+        cards.pack(fill="x")
+        self.cards = {}
+        for column, (key, title) in enumerate((
+                ("down", "СКАЧАНО"), ("up", "ОТДАНО"), ("speed", "СЕЙЧАС"),
+                ("limit", "ЛИМИТ НА ДЕНЬ"))):
+            card = self.cards[key] = Card(cards, self.theme, title)
+            card.grid(row=0, column=column, sticky="nsew",
+                      padx=(0 if column == 0 else px(10), 0))
+            cards.columnconfigure(column, weight=1, uniform="card")
+        limit = self.cards["limit"]
+        for widget in (limit, *limit.winfo_children()):
+            widget.bind("<Button-1>", lambda _: self.total_limit())
+            widget.configure(cursor="hand2")
+
+        self.speed_chart = SpeedChart(frame, self.theme, 120)
+        self.speed_chart.pack(fill="x", pady=px(10))
 
         bar = ttk.Frame(frame)
-        bar.pack(fill="x", pady=(8, 0))
-        for text, command in (("Заблокировать", self.block_selected),
-                              ("Разблокировать", self.unblock_selected),
-                              ("Лимит…", self.limit_selected),
-                              ("Отключить раздачу обновлений Windows", self.p2p),
-                              ("Экспорт в CSV…", self.export)):
-            ttk.Button(bar, text=text, command=command).pack(side="left", padx=(0, 6))
+        bar.pack(fill="x", pady=(0, px(8)))
+        ttk.Label(bar, text="Поиск", style="Muted.TLabel").pack(side="left")
+        ttk.Entry(bar, textvariable=self.search, width=28).pack(
+            side="left", padx=px(8))
+        ttk.Button(bar, text="Разблокировать всё",
+                   command=self.unblock_all).pack(side="right")
+
+        # Packed before the table so a small window never hides the buttons.
+        actions = ttk.Frame(frame)
+        actions.pack(side="bottom", fill="x", pady=(px(10), 0))
+        self.actions = []
+        for text, style, command in (
+                ("Заблокировать", "Danger.TButton", self.block_selected),
+                ("Разблокировать", "TButton", self.unblock_selected),
+                ("Лимит…", "TButton", self.limit_selected),
+                ("Открыть папку", "TButton", self.open_folder)):
+            button = ttk.Button(actions, text=text, style=style, command=command,
+                                state="disabled")
+            button.pack(side="left", padx=(0, px(8)))
+            self.actions.append(button)
+
+        holder = ttk.Frame(frame, style="Card.TFrame")
+        holder.pack(fill="both", expand=True)
+        self.columns = (("app", "Программа", 190), ("speed", "Сейчас", 90),
+                        ("down", "Скачано", 85), ("up", "Отдано", 85),
+                        ("today", "Всего", 85), ("limit", "Лимит", 80),
+                        ("note", "Примечание", 230))
+        self.tree = ttk.Treeview(holder, show="headings", height=4,
+                                 selectmode="browse",
+                                 columns=[c[0] for c in self.columns])
+        for key, _, width in self.columns:
+            self.tree.heading(key, command=lambda k=key: self.sort_by(k))
+            self.tree.column(key, width=px(width), minwidth=px(60 if key != "note" else 120),
+                             stretch=key in ("app", "note"),
+                             anchor="w" if key in ("app", "note") else "e")
+        self.tree.tag_configure("blocked", foreground=self.theme.c["danger"])
+        self.tree.tag_configure("warn", foreground=self.theme.c["warn"])
+        scroll = ttk.Scrollbar(holder, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.empty = ttk.Label(holder, style="CardHint.TLabel")
+        self.tree.bind("<<TreeviewSelect>>", lambda _: self.update_actions())
+        self.tree.bind("<Button-3>", self.context_menu)
+        self.tree.bind("<Double-1>", self.double_click)
+
+    def build_history(self, frame):
+        px = self.theme.px
+        self.heading(frame, "История", "Хранятся последние 30 дней на этом компьютере.")
+        bar = ttk.Frame(frame)
+        bar.pack(fill="x", pady=(0, px(10)))
+        self.period = {}
+        for days in (7, 30):
+            self.period[days] = ttk.Button(
+                bar, text=f"{days} дней",
+                command=lambda d=days: self.set_period(d))
+            self.period[days].pack(side="left", padx=(0, px(8)))
+        ttk.Button(bar, text="Экспорт в CSV…",
+                   command=self.export).pack(side="right")
+        self.period_total = ttk.Label(bar, style="Muted.TLabel")
+        self.period_total.pack(side="left", padx=px(8))
+        self.days_chart = DaysChart(frame, self.theme, 200)
+        self.days_chart.pack(fill="x", pady=(0, px(10)))
+        self.top_chart = TopChart(frame, self.theme, 220)
+        self.top_chart.pack(fill="both", expand=True)
+
+    def set_period(self, days):
+        self.history_days = days
+        self.refresh_history()
+
+    def refresh_history(self):
+        for days, button in self.period.items():
+            button.config(style="Accent.TButton" if days == self.history_days
+                          else "TButton")
+        rows = self.store.history(self.history_days)
+        self.days_chart.show(rows)
+        self.top_chart.show(self.store.top_apps(self.history_days, 8))
+        self.period_total.config(
+            text=f"Всего за период: {core.human(sum(s + r for _, s, r in rows))}")
 
     def name_of(self, pid):
         cached = self.pids.get(pid)
@@ -93,6 +238,8 @@ class App:
         else:
             name = cached[0] if cached else "неизвестные (завершённые)"
         self.pids[pid] = (name, now)
+        if len(self.pids) > 4096:  # forget processes that are long gone
+            self.pids = {k: v for k, v in self.pids.items() if now - v[1] < 60}
         return name
 
     def tick(self):
@@ -100,49 +247,191 @@ class App:
             now = time.monotonic()
             elapsed = max(now - self.last, 0.1)
             self.last = now
-            current = {}
+            current, down, up = {}, 0, 0
             for pid, (sent, received) in self.monitor.drain().items():
                 name = self.name_of(pid)
                 self.store.add(name, sent, received)
                 current[name] = current.get(name, 0) + sent + received
+                down += received
+                up += sent
             self.speed = {k: v / elapsed for k, v in current.items()}
-            self.refresh()
+            self.samples.append((down / elapsed, up / elapsed))
             self.check_limits()
+            self.check_total()
+            self.refresh()
+            if self.page == "history":
+                self.refresh_history()
             if now - self.saved > 30:
                 self.save()
             while not self.jobs.empty():
                 self.root.after(0, self.jobs.get())
         finally:  # one failure must not stop the accounting for good
-            self.root.after(1000, self.tick)
+            self.after_id = self.root.after(1000, self.tick)
+
+    def new_paths(self, name):
+        """Copies of a blocked program that no firewall rule covers yet."""
+        blocked = self.store.data["blocked"].get(name)
+        if blocked is None:
+            return []
+        return [p for p in self.known_paths(name) if p not in blocked]
+
+    def row(self, name):
+        """(values by column, sort keys by column, tag)."""
+        sent, received = self.store.usage().get(name, (0, 0))
+        rule = self.store.data["limits"].get(name)
+        speed = self.speed.get(name, 0)
+        note, tag = core.HINTS.get(name, ""), ""
+        if name in self.store.data["blocked"]:
+            note, tag = "ЗАБЛОКИРОВАНО", "blocked"
+            if self.new_paths(name):
+                note, tag = "Блокировка неполная: появился новый путь", "warn"
+        elif self.store.limit_reached(name):
+            note, tag = "Лимит превышен", "warn"
+        elif not note and sent > 50 * 1024 * 1024 and sent > 2 * received:
+            note, tag = "Много отдаёт — проверьте, нужно ли", "warn"
+        values = {"app": name, "speed": core.human(speed) + "/с",
+                  "down": core.human(received), "up": core.human(sent),
+                  "today": core.human(sent + received),
+                  "limit": f"{rule['mb']} МБ" if rule else "—", "note": note}
+        keys = {"app": name, "speed": speed, "down": received, "up": sent,
+                "today": sent + received, "limit": rule["mb"] if rule else 0,
+                "note": note}
+        return values, keys, tag
+
+    def sort_by(self, column):
+        descending = (not self.sort[1] if self.sort[0] == column
+                      else column not in ("app", "note"))
+        self.sort = (column, descending)
+        self.refresh()
 
     def refresh(self):
-        usage = self.store.usage()
-        names = self.store.names()
-        ordered = sorted(names, key=lambda n: -sum(usage.get(n, (0, 0))))
-        for position, name in enumerate(ordered):
-            sent, received = usage.get(name, (0, 0))
-            rule = self.store.data["limits"].get(name)
-            blocked = name in self.store.data["blocked"]
-            note = "ЗАБЛОКИРОВАНО" if blocked else core.HINTS.get(name, "")
-            if not note and sent > 50 * 1024 * 1024 and sent > 2 * received:
-                note = "Много отдаёт — проверьте, нужно ли"
-            values = (name, core.human(self.speed.get(name, 0)) + "/с",
-                      core.human(received), core.human(sent),
-                      f"{rule['mb']} МБ" if rule else "", note)
-            tags = ("blocked",) if blocked else ()
-            if self.tree.exists(name):
-                self.tree.item(name, values=values, tags=tags)
-            else:
-                self.tree.insert("", "end", iid=name, values=values, tags=tags)
-            self.tree.move(name, "", position)
+        column, descending = self.sort
+        for key, title, _ in self.columns:
+            mark = (" ▼" if descending else " ▲") if key == column else ""
+            self.tree.heading(key, text=title + mark)
+        query = self.search.get().strip().lower()
+        rows = {n: self.row(n) for n in self.store.names() if query in n.lower()}
+        ordered = sorted(sorted(rows), key=lambda n: rows[n][1][column],
+                         reverse=descending)
         for item in self.tree.get_children():
-            if item not in names:
+            if item not in rows:
                 self.tree.delete(item)
-        total = sum(sum(v) for v in usage.values())
-        self.summary.config(
-            text=f"Сегодня: {core.human(total)}    Сейчас: "
-                 f"{core.human(sum(self.speed.values()))}/с"
-                 + ("" if self.monitor.alive() else "    ⚠ МОНИТОРИНГ НЕ РАБОТАЕТ"))
+        for position, name in enumerate(ordered):
+            values, _, tag = rows[name]
+            values = [values[c[0]] for c in self.columns]
+            if self.tree.exists(name):
+                self.tree.item(name, values=values, tags=(tag,))
+            else:
+                self.tree.insert("", "end", iid=name, values=values, tags=(tag,))
+            self.tree.move(name, "", position)
+        if rows:
+            self.empty.place_forget()
+        else:
+            self.empty.config(text="Ничего не найдено." if query else
+                              "Пока тихо: программы появятся, как только выйдут в сеть.")
+            self.empty.place(relx=0.5, rely=0.55, anchor="center")
+        self.update_actions()
+        self.refresh_cards()
+
+    def refresh_cards(self):
+        sent, received = self.store.totals()
+        down, up = self.samples[-1] if self.samples else (0, 0)
+        blocked = len(self.store.data["blocked"])
+        self.cards["down"].show(core.human(received), "за сегодня",
+                                self.theme.c["down"])
+        self.cards["up"].show(core.human(sent), "за сегодня", self.theme.c["up"])
+        self.cards["speed"].show(core.human(down + up) + "/с",
+                                 f"блокировок: {blocked}")
+        mb = self.store.data.get("total_limit")
+        if mb:
+            share = 100 * (sent + received) / (mb * 1024 * 1024)
+            color = ("danger" if share >= 100 else
+                     "warn" if share >= 80 else "text")
+            self.cards["limit"].show(f"{share:.0f}%", f"из {mb} МБ · изменить",
+                                     self.theme.c[color])
+        else:
+            self.cards["limit"].show("—", "нажмите, чтобы задать")
+        self.speed_chart.show(self.samples)
+        alive = self.monitor.alive()
+        self.status.config(
+            text="● Мониторинг идёт" if alive else "⚠ Мониторинг не работает",
+            foreground=self.theme.c["accent" if alive else "danger"])
+
+    def update_actions(self):
+        choice = self.tree.selection()
+        name = choice[0] if choice else None
+        blocked = name in self.store.data["blocked"]
+        enabled = (
+            bool(name) and name not in core.PROTECTED
+            and (not blocked or bool(self.new_paths(name))),
+            blocked, bool(name), bool(name and self.known_paths(name)))
+        for button, on in zip(self.actions, enabled):
+            button.state(["!disabled" if on else "disabled"])
+
+    def context_menu(self, event):
+        item = self.tree.identify_row(event.y)
+        if not item:
+            return
+        self.tree.selection_set(item)
+        self.update_actions()
+        c = self.theme.c
+        menu = tk.Menu(self.tree, tearoff=False, background=c["card"],
+                       foreground=c["text"], activebackground=c["select"],
+                       activeforeground=c["text"], font=self.theme.font())
+        for button, command in zip(self.actions, (
+                self.block_selected, self.unblock_selected,
+                self.limit_selected, self.open_folder)):
+            menu.add_command(label=button.cget("text"), command=command,
+                             state="disabled" if button.instate(["disabled"])
+                             else "normal")
+        menu.add_command(label="Копировать пути", command=self.copy_paths,
+                         state="normal" if self.known_paths(item) else "disabled")
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def double_click(self, event):
+        if self.tree.identify_row(event.y):  # not on a column heading
+            self.limit_selected()
+
+    def open_folder(self):
+        name = self.selected()
+        paths = self.known_paths(name) if name else []
+        if paths:
+            try:
+                os.startfile(os.path.dirname(paths[-1]))
+            except OSError as error:
+                messagebox.showerror("Не удалось открыть папку", str(error))
+
+    def copy_paths(self):
+        name = self.selected()
+        if name:
+            self.root.clipboard_clear()
+            self.root.clipboard_append("\n".join(self.known_paths(name)))
+
+    def total_limit(self):
+        mb = simpledialog.askinteger(
+            "Общий лимит", "Предупредить, когда за день будет израсходовано, МБ\n"
+            "(0 — убрать):", minvalue=0, parent=self.root,
+            initialvalue=self.store.data.get("total_limit", 0))
+        if mb is not None:
+            self.store.set_total_limit(mb)
+            self.save()
+            self.refresh()
+
+    def unblock_all(self):
+        names = sorted(self.store.data["blocked"])
+        if not names:
+            messagebox.showinfo("TrafficGuard", "Заблокированных программ нет.")
+            return
+        if not messagebox.askyesno(
+                "Разблокировать всё", "Вернуть доступ в сеть?\n\n" + "\n".join(names)):
+            return
+        errors = [f"{n}: {e}" for n in names if (e := self.unblock(n))]
+        self.refresh()
+        if errors:
+            messagebox.showerror("Не всё разблокировано", "\n".join(errors))
 
     def selected(self):
         choice = self.tree.selection()
@@ -165,6 +454,8 @@ class App:
         error_text = None
         try:
             for path in paths:
+                if path in saved and winnet.is_blocked(path):
+                    continue  # do not stack rules or risk removing a good one
                 winnet.block(path)
                 if path not in saved:
                     saved.append(path)
@@ -200,6 +491,7 @@ class App:
         if messagebox.askyesno("Блокировка", f"Закрыть доступ в сеть для {name}?\n\n{paths}"):
             self.store.data.get("auto_blocked", {}).pop(name, None)
             error = self.block(name)
+            self.refresh()
             if error:
                 messagebox.showerror("Не удалось заблокировать", error)
 
@@ -207,6 +499,7 @@ class App:
         name = self.selected()
         if name:
             error = self.unblock(name)
+            self.refresh()
             if error:
                 messagebox.showerror("Не удалось разблокировать", error)
 
@@ -230,6 +523,7 @@ class App:
             if error:
                 messagebox.showerror("Не удалось разблокировать", error)
         self.save()
+        self.refresh()
 
     def export(self):
         path = filedialog.asksaveasfilename(
@@ -262,12 +556,21 @@ class App:
                             messagebox.showwarning(
                                 "Лимит превышен", f"{n}: больше {m} МБ за сегодня.{s}"))
 
+    def check_total(self):
+        mb = self.store.total_exceeded()
+        if mb:
+            self.save()
+            self.root.bell()
+            self.root.after(50, lambda: messagebox.showwarning(
+                "Общий лимит", f"За сегодня израсходовано больше {mb} МБ."))
+
     def p2p(self):
         try:
             data = self.store.data
             if "p2p_before" in data:
                 if messagebox.askyesno("Раздача обновлений", "Уже отключена. Вернуть как было?"):
-                    winnet.set_p2p_policy(data.pop("p2p_before"))
+                    winnet.set_p2p_policy(data["p2p_before"])
+                    del data["p2p_before"]
             elif messagebox.askyesno(
                     "Раздача обновлений", "Запретить Windows раздавать обновления "
                     "другим компьютерам? Сами обновления продолжат скачиваться."):
@@ -275,28 +578,50 @@ class App:
                 winnet.set_p2p_policy(0)
                 data["p2p_before"] = before
             self.save()
+            self.update_p2p_button()
         except OSError as error:
             messagebox.showerror("Ошибка", str(error))
 
-    # ----- route tab ---------------------------------------------------
-    def build_route(self, tabs):
-        frame = ttk.Frame(tabs, padding=8)
-        tabs.add(frame, text="Маршрут")
-        ttk.Label(frame, wraplength=850, text=(
+    # ----- connection page ---------------------------------------------
+    def build_route(self, frame):
+        px = self.theme.px
+        self.heading(frame, "Подключение", "DNS программа не меняет.")
+        ttk.Label(frame, wraplength=px(720), justify="left", text=(
             "Проверяет каждое подключение с интернетом (кабель, Wi-Fi, телефон) "
             "и может сделать лучшее основным. MTU подбирает размер пакета без "
             "фрагментации. Маршруты у провайдера программа изменить не может. "
             "При включённом VPN сначала отключите его.")).pack(anchor="w")
         bar = ttk.Frame(frame)
-        bar.pack(fill="x", pady=8)
-        for text, command in (("Проверить и выбрать лучший", self.check_routes),
-                              ("Подобрать MTU", self.check_mtu),
-                              ("Вернуть настройки", self.restore)):
-            ttk.Button(bar, text=text, command=command).pack(side="left", padx=(0, 6))
-        self.log = tk.Text(frame, state="disabled", wrap="word", font=("Consolas", 10))
+        bar.pack(fill="x", pady=px(12))
+        for text, style, command in (
+                ("Проверить и выбрать лучший", "Accent.TButton", self.check_routes),
+                ("Подобрать MTU", "TButton", self.check_mtu),
+                ("Вернуть настройки", "TButton", self.restore)):
+            ttk.Button(bar, text=text, style=style, command=command).pack(
+                side="left", padx=(0, px(8)))
+        self.p2p_button = ttk.Button(frame, command=self.p2p)
+        self.p2p_button.pack(side="bottom", anchor="w", pady=(px(12), 0))
+        self.update_p2p_button()
+        c = self.theme.c
+        self.log = tk.Text(frame, state="disabled", wrap="word", height=8,
+                           font=(self.theme.mono, 10), background=c["card"],
+                           foreground=c["text"], relief="flat",
+                           highlightthickness=0, padx=px(12), pady=px(10))
         self.log.pack(fill="both", expand=True)
+        for line in self.log_lines:
+            self.write_log(line)
+
+    def update_p2p_button(self):
+        self.p2p_button.config(
+            text="Вернуть раздачу обновлений Windows" if "p2p_before" in self.store.data
+            else "Отключить раздачу обновлений Windows")
 
     def say(self, text):
+        self.log_lines.append(text)
+        del self.log_lines[:-500]
+        self.write_log(text)
+
+    def write_log(self, text):
         self.log.config(state="normal")
         self.log.insert("end", text + "\n")
         self.log.see("end")
@@ -330,15 +655,15 @@ class App:
             found = winnet.adapters()
             results = {}
             for a in found:
-                times, sent = [], 0
+                times, sent = {t: [] for t in TARGETS}, 0
                 for _ in range(8):
                     for target in TARGETS:
                         sent += 1
                         rtt = winnet.ping(a["ip"], target)
                         if rtt is not None:
-                            times.append(rtt)
+                            times[target].append(rtt)
                     time.sleep(0.1)
-                results[a["index"]] = core.score(times, sent)
+                results[a["index"]] = core.score(list(times.values()), sent)
             return found, results
 
         self.background(work, self.routes_done)
@@ -386,11 +711,15 @@ class App:
                 return None
             a = min(found, key=lambda x: x["total"])
 
-            def fits(size):
-                return any(winnet.ping(a["ip"], "1.1.1.1", size, True) is not None
-                           for _ in range(3))
+            for target in TARGETS:  # one server may ignore large pings
+                def fits(size):
+                    return any(winnet.ping(a["ip"], target, size, True) is not None
+                               for _ in range(3))
 
-            return a, core.find_mtu(fits)
+                mtu = core.find_mtu(fits)
+                if mtu:
+                    return a, mtu
+            return a, None
 
         self.background(work, self.mtu_done)
 
@@ -400,7 +729,8 @@ class App:
             return
         a, mtu = outcome
         self.say(f"{a['name']}: сейчас MTU {a['mtu']}, проходит без фрагментации {mtu}.")
-        if mtu >= a["mtu"]:
+        # MAX_MTU is the measuring limit: never shrink jumbo frames because of it.
+        if mtu >= min(a["mtu"], core.MAX_MTU):
             self.say("Менять нечего.")
         elif messagebox.askyesno("MTU", f"Установить MTU {mtu} для «{a['name']}»?"):
             self.store.data.setdefault("mtu", {}).setdefault(a["name"], a["mtu"])
@@ -450,9 +780,13 @@ class App:
             pass
 
     def close(self):
+        if self.after_id:
+            self.root.after_cancel(self.after_id)
         self.save()
-        self.monitor.stop()
-        self.root.destroy()
+        try:
+            self.monitor.stop()
+        finally:
+            self.root.destroy()
 
 
 def main():
@@ -463,10 +797,17 @@ def main():
         ctypes.windll.shell32.ShellExecuteW(
             None, "runas", sys.executable, subprocess.list2cmdline(args), None, 1)
         return
-    mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Global\\TrafficGuard")
-    if ctypes.windll.kernel32.GetLastError() == 183:  # already running
+    # use_last_error: ctypes may overwrite GetLastError between two calls.
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True, winmode=0x800)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    mutex = kernel32.CreateMutexW(None, False, "Global\\TrafficGuard")
+    if ctypes.get_last_error() == 183:  # already running
         ctypes.windll.user32.MessageBoxW(None, "TrafficGuard уже запущен.", "TrafficGuard", 0)
         return
+    try:  # crisp text on scaled screens; must precede the first window
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except (OSError, AttributeError):
+        pass
     root = tk.Tk()
     App(root)
     root.mainloop()

@@ -126,6 +126,19 @@ def interfaces():
             for i in json.loads(out or "[]")}
 
 
+def dark_title_bar(window_id, dark):
+    """Match the title bar to the theme (Windows 10 2004+; else ignored)."""
+    user = system_dll("user32")
+    user.GetParent.restype = C.c_void_p
+    user.GetParent.argtypes = [C.c_void_p]
+    api = system_dll("dwmapi")
+    api.DwmSetWindowAttribute.argtypes = [
+        C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint32]
+    value = C.c_int(bool(dark))
+    api.DwmSetWindowAttribute(user.GetParent(window_id), 20,
+                              C.byref(value), C.sizeof(value))
+
+
 def set_metric(index, metric=None):
     value = ("-AutomaticMetric Enabled" if metric is None
              else f"-InterfaceMetric {int(metric)}")
@@ -155,12 +168,17 @@ def is_blocked(path):
 
 
 def block(path):
-    for direction in ("out", "in"):
-        p = netsh("add", "rule", f"name={rule_name(path)}", f"dir={direction}",
-                  "action=block", f"program={long_path(path)}")
-        if p.returncode:
-            unblock(path)
-            raise OSError("Брандмауэр Windows отклонил правило")
+    try:
+        for direction in ("out", "in"):
+            p = netsh("add", "rule", f"name={rule_name(path)}",
+                      f"dir={direction}", "action=block",
+                      f"program={long_path(path)}")
+            if p.returncode:
+                raise OSError("Брандмауэр Windows отклонил правило")
+    except (OSError, subprocess.SubprocessError):
+        # Also after a timeout: a half-made rule would not be listed anywhere.
+        unblock(path)
+        raise
 
 
 def unblock(path):

@@ -88,6 +88,47 @@ class Tests(unittest.TestCase):
         data = struct.pack("<II", 1, 5) + address * 2
         self.assertIsNone(etw.parse_event(26, data))
 
+    def test_history_and_top_apps(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = core.Store(os.path.join(folder, "s.json"))
+            store.add("a.exe", 1, 2, day="2026-03-01")
+            store.add("b.exe", 10, 20, day="2026-02-28")
+            store.add("old.exe", 99, 99, day="2026-01-01")
+            self.assertEqual(store.history(3, day="2026-03-01"), [
+                ("2026-02-27", 0, 0), ("2026-02-28", 10, 20),
+                ("2026-03-01", 1, 2)])
+            self.assertEqual(store.top_apps(7, day="2026-03-01"),
+                             [("b.exe", 30), ("a.exe", 3)])
+
+    def test_total_limit_reported_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = core.Store(os.path.join(folder, "s.json"))
+            store.set_total_limit(1)
+            self.assertIsNone(store.total_exceeded())
+            store.add("a.exe", 2_000_000, 0)
+            self.assertEqual(store.total_exceeded(), 1)
+            self.assertIsNone(store.total_exceeded())
+            store.set_total_limit(0)
+            self.assertIsNone(store.total_exceeded())
+
+    def test_jitter_ignores_distance_between_servers(self):
+        stable = core.score([[10, 10], [40, 40], [25, 25]], 6)
+        self.assertEqual(stable["jitter"], 0)
+        self.assertEqual(stable["avg"], 25)
+        self.assertIsNone(core.score([[], []], 4))
+
+    def test_second_damaged_copy_keeps_the_first(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "s.json")
+            copies = []
+            for text in ("{first", '{"limits": {"a.exe": 5}}'):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                copies.append(core.Store(path).damaged_copy)
+            self.assertNotEqual(*copies)
+            with open(copies[0], encoding="utf-8") as f:
+                self.assertEqual(f.read(), "{first")
+
 
 if __name__ == "__main__":
     unittest.main()

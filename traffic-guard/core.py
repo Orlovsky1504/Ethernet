@@ -4,7 +4,9 @@ import datetime
 import json
 import os
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
+MAX_MTU = 1500  # the largest value find_mtu() can measure
+TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
 
 PROTECTED = {
     "system", "svchost.exe", "lsass.exe", "services.exe", "wininit.exe",
@@ -57,11 +59,24 @@ class Store:
                     not isinstance(loaded.get(k, {}), dict) for k in self.data):
                 raise ValueError("unexpected state layout")
             self.data.update(loaded)
+            # Optional sections: a wrong type here used to break every tick.
+            for key in ("paths", "auto_blocked", "metrics", "mtu"):
+                if not isinstance(self.data.get(key, {}), dict):
+                    del self.data[key]
+            if any(not isinstance(r, dict) or not isinstance(r.get("mb"), int)
+                   for r in self.data["limits"].values()):
+                self.data["limits"] = {}
+                raise ValueError("unexpected limit layout")
         except FileNotFoundError:
             pass
         except ValueError:
             # Keep the damaged file: it may list programs that are blocked.
-            self.damaged_copy = f"{path}.damaged-{today()}"
+            self.data = {"days": {}, "limits": {}, "blocked": {}, "alerted": {}}
+            stamp, number = f"{path}.damaged-{today()}", 1
+            self.damaged_copy = stamp
+            while os.path.exists(self.damaged_copy):  # keep earlier copies
+                number += 1
+                self.damaged_copy = f"{stamp}-{number}"
             os.replace(path, self.damaged_copy)
 
     def add(self, name, sent, received, day=None):
@@ -104,6 +119,43 @@ class Store:
         else:
             self.data["limits"].pop(name, None)
 
+    def totals(self, day=None):
+        """(sent, received) of all programs for one day."""
+        apps = self.usage(day).values()
+        return sum(a[0] for a in apps), sum(a[1] for a in apps)
+
+    def history(self, count=30, day=None):
+        """[(date, sent, received)] for the last calendar days, oldest first."""
+        last = datetime.date.fromisoformat(day or today())
+        dates = [(last - datetime.timedelta(days=i)).isoformat()
+                 for i in range(count - 1, -1, -1)]
+        return [(d, *self.totals(d)) for d in dates]
+
+    def top_apps(self, count=30, limit=10, day=None):
+        """[(name, bytes)] with the most traffic over the last days."""
+        sums = {}
+        for date, _, _ in self.history(count, day):
+            for name, (sent, received) in self.usage(date).items():
+                sums[name] = sums.get(name, 0) + sent + received
+        return sorted(sums.items(), key=lambda item: (-item[1], item[0]))[:limit]
+
+    def set_total_limit(self, mb):
+        self.data["alerted"].pop(TOTAL, None)
+        if mb > 0:
+            self.data["total_limit"] = mb
+        else:
+            self.data.pop("total_limit", None)
+
+    def total_exceeded(self, day=None):
+        """The overall limit in MB if it was newly crossed today, else None."""
+        day = day or today()
+        mb = self.data.get("total_limit")
+        if (not mb or sum(self.totals(day)) < mb * 1024 * 1024
+                or self.data["alerted"].get(TOTAL) == day):
+            return None
+        self.data["alerted"][TOTAL] = day
+        return mb
+
     def export_csv(self, path):
         """Write the stored history; the BOM lets Excel detect UTF-8."""
         with open(path, "w", encoding="utf-8-sig", newline="") as f:
@@ -125,13 +177,20 @@ class Store:
         os.replace(self.path + ".tmp", self.path)
 
 
-def score(times, sent):
-    """Lower is better. times: successful round trips in ms."""
+def score(series, sent):
+    """Lower is better. series: successful round trips in ms, per target.
+
+    Jitter is measured inside each target's series: different servers have
+    different distances, which is not instability. A flat list is one series.
+    """
+    if series and not isinstance(series[0], (list, tuple)):
+        series = [series]
+    times = [t for one in series for t in one]
     if not times:
         return None
     avg = sum(times) / len(times)
-    jitter = (sum(abs(a - b) for a, b in zip(times, times[1:])) /
-              max(len(times) - 1, 1))
+    steps = [abs(a - b) for one in series for a, b in zip(one, one[1:])]
+    jitter = sum(steps) / max(len(steps), 1)
     loss = 100 * (sent - len(times)) / sent
     return {"avg": avg, "jitter": jitter, "loss": loss,
             "score": avg + 2 * jitter + 20 * loss}
