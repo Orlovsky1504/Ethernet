@@ -1,14 +1,18 @@
 """Platform independent logic: statistics, limits, hints, route scoring."""
+import calendar
 import csv
 import datetime
 import json
 import os
 import shutil
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
 MAX_LIMIT_MB = 10 ** 9
+MONTH = "*month*"  # key of the monthly limit in "alerted" and "warned"
+KEEP_DAYS = 62  # a billing month is never longer than what is stored
+WARN_SHARE = 0.8
 
 PROTECTED = {
     "system", "svchost.exe", "lsass.exe", "services.exe", "wininit.exe",
@@ -38,7 +42,7 @@ HINTS = {
 
 def human(n):
     for unit in ("Б", "КБ", "МБ", "ГБ"):
-        if n < 1024 or unit == "ГБ":
+        if round(n, 0 if unit == "Б" else 1) < 1024 or unit == "ГБ":
             return f"{n:.0f} {unit}" if unit == "Б" else f"{n:.1f} {unit}"
         n /= 1024
 
@@ -48,7 +52,8 @@ def today():
 
 
 KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
-         "metrics", "mtu", "total_limit", "theme", "p2p_before")
+         "metrics", "mtu", "total_limit", "theme", "p2p_before",
+         "month_limit", "pause", "warned", "autostart")
 
 
 def _count(value, high=2 ** 63):
@@ -66,6 +71,24 @@ def _texts(value):
     if isinstance(value, str):  # a single path written without a list
         value = [value]
     return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def period_start(start_day, day=None):
+    """First date of the billing month that contains the day.
+
+    A start day that a month does not have (31 in April) means its last day.
+    """
+    now = datetime.date.fromisoformat(day or today())
+
+    def begin(year, month):
+        last = calendar.monthrange(year, month)[1]
+        return datetime.date(year, month, min(start_day, last))
+
+    start = begin(now.year, now.month)
+    if now < start:
+        previous = now.replace(day=1) - datetime.timedelta(days=1)
+        start = begin(previous.year, previous.month)
+    return start.isoformat()
 
 
 def clean_state(loaded):
@@ -93,6 +116,8 @@ def clean_state(loaded):
             ("paths", lambda _, p: isinstance(p, list)),
             ("auto_blocked", lambda _, d: _is_date(d)),
             ("metrics", lambda _, m: m is None or _count(m)),
+            ("pause", lambda _, t: _count(t)),
+            ("warned", lambda _, d: isinstance(d, str)),
             ("mtu", lambda _, m: _count(m))):
         if key in loaded:
             data[key] = section(key, keep)
@@ -101,6 +126,12 @@ def clean_state(loaded):
     total = loaded.get("total_limit")
     if _count(total, MAX_LIMIT_MB) and total:
         data["total_limit"] = total
+    month = loaded.get("month_limit")
+    if (isinstance(month, dict) and _count(month.get("mb"), MAX_LIMIT_MB)
+            and _count(month.get("day"), 31) and month["day"]):
+        data["month_limit"] = {"mb": month["mb"], "day": month["day"]}
+    if isinstance(loaded.get("autostart"), bool):
+        data["autostart"] = loaded["autostart"]
     if loaded.get("theme") in ("dark", "light"):
         data["theme"] = loaded["theme"]
     if "p2p_before" in loaded and (
@@ -180,7 +211,7 @@ class Store:
         return result
 
     def set_limit(self, name, mb, auto_block):
-        self.data["alerted"].pop(name, None)
+        self._forget(name)
         if mb > 0:
             self.data["limits"][name] = {"mb": mb, "block": auto_block}
         else:
@@ -207,7 +238,7 @@ class Store:
         return sorted(sums.items(), key=lambda item: (-item[1], item[0]))[:limit]
 
     def set_total_limit(self, mb):
-        self.data["alerted"].pop(TOTAL, None)
+        self._forget(TOTAL)
         if mb > 0:
             self.data["total_limit"] = mb
         else:
@@ -223,6 +254,59 @@ class Store:
         self.data["alerted"][TOTAL] = day
         return mb
 
+    def _forget(self, key):
+        """A changed limit may be reported again."""
+        self.data["alerted"].pop(key, None)
+        self.data.get("warned", {}).pop(key, None)
+
+    def month(self):
+        """{"mb": limit or 0, "day": first day of the billing month}."""
+        return self.data.get("month_limit", {"mb": 0, "day": 1})
+
+    def month_used(self, day=None):
+        day = day or today()
+        start = period_start(self.month()["day"], day)
+        return sum(sum(self.totals(d)) for d in list(self.data["days"])
+                   if start <= d <= day)
+
+    def set_month_limit(self, mb, start_day):
+        self._forget(MONTH)
+        self.data["month_limit"] = {"mb": mb, "day": start_day}
+
+    def month_exceeded(self, day=None):
+        """The monthly limit in MB if newly crossed this period, else None."""
+        day = day or today()
+        rule = self.month()
+        start = period_start(rule["day"], day)
+        if (not rule["mb"] or self.month_used(day) < rule["mb"] * 1024 * 1024
+                or self.data["alerted"].get(MONTH) == start):
+            return None
+        self.data["alerted"][MONTH] = start
+        return rule["mb"]
+
+    def near_limits(self, day=None):
+        """[(key, mb)] newly past 80% of a limit but not yet over it.
+
+        key is a program name, TOTAL or MONTH.
+        """
+        day = day or today()
+        checks = [(name, sum(self.usage(day).get(name, (0, 0))), rule["mb"], day)
+                  for name, rule in self.data["limits"].items()]
+        checks.append((TOTAL, sum(self.totals(day)),
+                       self.data.get("total_limit", 0), day))
+        if self.month()["mb"]:
+            checks.append((MONTH, self.month_used(day), self.month()["mb"],
+                           period_start(self.month()["day"], day)))
+        warned = self.data.setdefault("warned", {})
+        result = []
+        for key, used, mb, stamp in checks:
+            limit = mb * 1024 * 1024
+            if mb and used >= WARN_SHARE * limit and warned.get(key) != stamp:
+                warned[key] = stamp
+                if used < limit:
+                    result.append((key, mb))
+        return result
+
     def export_csv(self, path):
         """Write the stored history; the BOM lets Excel detect UTF-8."""
         with open(path, "w", encoding="utf-8-sig", newline="") as f:
@@ -236,7 +320,7 @@ class Store:
 
     def save(self):
         days = self.data["days"]
-        for old in sorted(days)[:-30]:
+        for old in sorted(days)[:-KEEP_DAYS]:
             del days[old]
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         with open(self.path + ".tmp", "w", encoding="utf-8") as f:
