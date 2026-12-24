@@ -5,6 +5,7 @@ It adds and removes a firewall rule and changes the update sharing policy
 """
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import time
@@ -55,6 +56,12 @@ try:  # outside servers: report, but do not fail the build because of them
     step(f"speed test {result['mbit']:.0f} Mbit/s, {result['server']}")
 except OSError:
     print("warning: no speed test server answered", flush=True)
+
+with socket.create_server(("127.0.0.1", 0)) as server, \
+        socket.create_connection(server.getsockname()) as client:
+    port = str(server.getsockname()[1])
+    check(any(c[0] == "TCP" and c[2].endswith(":" + port) and c[4] == os.getpid()
+              for c in winnet.connections()), "netstat connections of a program")
 
 monitor = TrafficMonitor()
 monitor.start()

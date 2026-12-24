@@ -20,6 +20,7 @@ import core
 import etw
 import main
 import speed
+import tools
 import update
 import watch
 import winnet
@@ -1145,6 +1146,163 @@ class ChannelTests(unittest.TestCase):
         outages.feed(False, 100)
         outages.feed(False, 105)
         self.assertEqual(outages.close(10_000), ("up", 100, 105))
+
+
+class Version17Tests(Version14Tests):
+    """Schedules, extra tools and the bugs fixed in 1.7.0."""
+
+    # The parent tests run once, in their own class.
+    locals().update(dict.fromkeys(
+        (n for n in vars(Version14Tests) if n.startswith("test_")), None))
+
+    def setUp(self):
+        super().setUp()
+        self.rules = set()
+        for name, fake in (("block", self.rules.add),
+                           ("unblock", self.rules.discard),
+                           ("is_blocked", self.rules.__contains__)):
+            patch = mock.patch.object(main.winnet, name, side_effect=fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def around_now(self):
+        now = datetime.datetime.now()
+        minute = now.hour * 60 + now.minute
+        return [(minute - 60) % 1440, (minute + 60) % 1440]
+
+    def test_time_ranges(self):
+        self.assertEqual(tools.parse_range("23:00-07:00"), [1380, 420])
+        self.assertEqual(tools.parse_range(" 9.30 – 10.00 "), [570, 600])
+        for bad in ("", "25:00-07:00", "10:00-10:00", "10-11", "a"):
+            self.assertIsNone(tools.parse_range(bad), bad)
+
+    def test_window_over_midnight(self):
+        at = datetime.datetime(2026, 5, 2, 3, 0)
+        start, end = tools.schedule_window([1380, 420], at)
+        self.assertEqual((start.day, end.day, end.hour), (1, 2, 7))
+        self.assertIsNone(tools.schedule_window([1380, 420], at.replace(hour=7)))
+
+    def test_schedule_pauses_once_per_window(self):
+        self.assertIsNone(self.app.set_schedule("a.exe", self.around_now()))
+        self.assertIn(self.program, self.rules)
+        self.assertIsNotNone(self.app.scheduled_until("a.exe"))
+        self.app.skip_schedule(["a.exe"])
+        self.app.unblock("a.exe")
+        self.app.schedule_step()
+        self.assertEqual(self.rules, set())
+
+    def test_removing_a_schedule_opens_only_its_own_pause(self):
+        self.app.set_schedule("a.exe", self.around_now())
+        self.app.set_schedule("a.exe", None)
+        self.assertEqual(self.rules, set())
+        self.app.block("a.exe")  # by the user, for good
+        self.app.set_schedule("a.exe", self.around_now())
+        self.app.set_schedule("a.exe", None)
+        self.assertIn(self.program, self.rules)
+
+    def test_schedule_survives_restart(self):
+        self.app.set_schedule("a.exe", [60, 120])
+        store = core.Store(self.state)
+        self.assertEqual(store.data["schedules"], {"a.exe": [60, 120]})
+        self.assertIsNone(store.damaged_copy)
+        self.assertIn("a.exe", store.names())
+
+    def test_no_automatic_block_for_unknown_processes(self):
+        self.app.store.set_limit(core.UNKNOWN, 1, True)  # made by 1.6.0
+        self.app.store.add(core.UNKNOWN, 2_000_000, 0)
+        self.app.check_limits()
+        self.assertEqual(self.app.retry_block, {})
+
+    def test_a_locked_file_is_tried_again(self):
+        real, calls = os.replace, []
+
+        def locked_once(*args):
+            calls.append(args)
+            if len(calls) == 1:
+                raise PermissionError("in use")
+            real(*args)
+
+        with mock.patch.object(core.os, "replace", locked_once):
+            self.app.store.save()
+        self.assertEqual(len(calls), 2)
+
+    def test_failed_save_is_shown(self):
+        with mock.patch.object(self.app.store, "save", side_effect=OSError):
+            self.app.save()
+            self.app.refresh_cards()
+        self.assertIn("не сохраняются", self.app.status.cget("text"))
+        self.app.save()
+        self.assertFalse(self.app.save_failed)
+
+    def test_netstat(self):
+        text = ("Активные подключения\n  Имя  Локальный адрес\n"
+                "  TCP    192.168.0.2:5000   1.1.1.1:443   ESTABLISHED   42\n"
+                "  TCP    [::]:80            [::]:0        LISTENING     4\n"
+                "  UDP    0.0.0.0:53         *:*                         7\n")
+        found = tools.parse_netstat(text)
+        self.assertEqual([c[4] for c in found], [42, 4, 7])
+        lines = tools.connection_lines(found)
+        self.assertEqual(lines[0], "TCP  1.1.1.1:443  ESTABLISHED")
+        self.assertIn("UDP  открытый порт 53", lines)
+
+    def test_report_escapes_names(self):
+        self.app.store.add("<b>.exe", 10, 10)
+        page = tools.report_html(self.app.store, 7)
+        self.assertIn("&lt;b&gt;.exe", page)
+        self.assertNotIn("<b>.exe", page)
+
+    def test_settings_backup_round_trip(self):
+        self.app.store.set_limit("a.exe", 5, True)
+        self.app.set_schedule("a.exe", [60, 120])
+        self.app.store.set_total_limit(100)
+        text = tools.backup_text(self.app.store.data)
+        self.app.apply_settings({})
+        self.assertEqual(self.app.store.data["limits"], {})
+        self.assertNotIn("total_limit", self.app.store.data)
+        self.assertEqual(self.app.apply_settings(tools.read_backup(text)), [])
+        self.assertEqual(self.app.store.data["limits"]["a.exe"],
+                         {"mb": 5, "block": True})
+        self.assertEqual(self.app.store.data["schedules"], {"a.exe": [60, 120]})
+        self.assertEqual(self.app.store.data["total_limit"], 100)
+
+    def test_foreign_settings_file(self):
+        for text in ("[]", "{}", "nonsense"):
+            with self.assertRaises(ValueError):
+                tools.read_backup(text)
+        unsafe = tools.read_backup(json.dumps({
+            "trafficguard_backup": 1,
+            "limits": {"svchost.exe": {"mb": 1, "block": True}},
+            "schedules": {"svchost.exe": [1, 2], "a.exe": [5, 5000]}}))
+        self.app.apply_settings(unsafe)
+        self.assertFalse(self.app.store.data["limits"]["svchost.exe"]["block"])
+        self.assertEqual(self.app.store.data.get("schedules", {}), {})
+
+    def test_new_program_is_reported_once_and_only_if_asked(self):
+        self.app.alert = mock.Mock()
+        self.app.notify_step()  # a.exe appeared, the notice is off
+        self.app.alert.assert_not_called()
+        self.app.toggle_notify()
+        self.app.paths["new.exe"] = [self.program]
+        self.app.notify_step()
+        self.app.notify_step()
+        self.app.alert.assert_called_once()
+
+    def test_diagnosis(self):
+        self.assertIn("работает", tools.diagnosis(True, True, True, True))
+        self.assertIn("DNS", tools.diagnosis(True, True, True, False))
+        self.assertIn("кабель", tools.diagnosis(False, False, False, False))
+        self.assertIn("провайдера", tools.diagnosis(True, True, False, False))
+
+    def test_details_window(self):
+        self.app.store.add("a.exe", 5, 5)
+        self.app.refresh()
+        self.app.tree.selection_set("a.exe")
+        with mock.patch.object(main.winnet, "connections", return_value=[],
+                               create=True):
+            self.app.show_details()
+            self.assertTrue(self.app.details.winfo_exists())
+            self.app.close_details()
+        self.assertIsNone(self.app.details)
 
 
 if __name__ == "__main__":

@@ -6,9 +6,11 @@ import json
 import math
 import os
 import shutil
+import time
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
+UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
 MAX_LIMIT_MB = 10 ** 9
 MONTH = "*month*"  # key of the monthly limit in "alerted" and "warned"
@@ -90,7 +92,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "metrics", "mtu", "total_limit", "theme", "p2p_before",
          "month_limit", "pause", "warned", "autostart", "retry", "watch",
          "speed_tests", "outages", "priority", "priority_blocked", "nla_before",
-         "auto_limit", "auto_held", "auto_rules", "do_before")
+         "auto_limit", "auto_held", "auto_rules", "do_before", "schedules",
+         "schedule_done", "notify_new")
 
 
 def _count(value, high=2 ** 63):
@@ -121,6 +124,24 @@ def _outage(item):
     """[unix time of the loss, unix time of the return]"""
     return (isinstance(item, list) and len(item) == 2
             and all(_count(t, 2 ** 33) for t in item) and item[0] <= item[1])
+
+
+def _window(value):
+    """[start, end] of a schedule in minutes after midnight."""
+    return (isinstance(value, list) and len(value) == 2
+            and all(_count(v, 24 * 60 - 1) for v in value)
+            and value[0] != value[1])
+
+
+def _retrying(action, attempts=5):
+    """Antivirus and indexers hold a file for a moment; Windows then refuses
+    to open or replace it."""
+    for attempt in range(1, attempts):
+        try:
+            return action()
+        except PermissionError:
+            time.sleep(0.05 * attempt)
+    return action()
 
 
 def period_start(start_day, day=None):
@@ -172,6 +193,8 @@ def clean_state(loaded):
             ("priority_blocked", lambda _, d: d is True),
             ("auto_held", lambda _, d: d is True),
             ("auto_rules", lambda _, m: m in ("bg", "keep")),
+            ("schedules", lambda _, w: _window(w)),
+            ("schedule_done", lambda _, s: isinstance(s, str)),
             ("mtu", lambda _, m: _count(m))):
         if key in loaded:
             data[key] = section(key, keep)
@@ -191,7 +214,7 @@ def clean_state(loaded):
     if "nla_before" in loaded and (
             loaded["nla_before"] is None or isinstance(loaded["nla_before"], str)):
         data["nla_before"] = loaded["nla_before"]
-    for key in ("autostart", "watch", "auto_limit"):
+    for key in ("autostart", "watch", "auto_limit", "notify_new"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
     for key, keep in (("speed_tests", _speed_test), ("outages", _outage)):
@@ -213,8 +236,8 @@ class Store:
         self.data = {"days": {}, "limits": {}, "blocked": {}, "alerted": {}}
         self.damaged_copy = None
         try:
-            with open(path, encoding="utf-8-sig") as f:  # Notepad adds a BOM
-                loaded = json.load(f)
+            with _retrying(lambda: open(path, encoding="utf-8-sig")) as f:
+                loaded = json.load(f)  # utf-8-sig: Notepad adds a BOM
             if not isinstance(loaded, dict):
                 raise ValueError("unexpected state layout")
             data = clean_state(loaded)
@@ -254,7 +277,8 @@ class Store:
     def names(self, day=None):
         """Apps to list: active today, blocked, or having a limit."""
         return (set(self.usage(day)) | set(self.data["blocked"])
-                | set(self.data["limits"]) | self._priority_name())
+                | set(self.data["limits"]) | set(self.data.get("schedules", {}))
+                | self._priority_name())
 
     def _priority_name(self):
         rule = self.data.get("priority")
@@ -297,6 +321,11 @@ class Store:
         dates = [(last - datetime.timedelta(days=i)).isoformat()
                  for i in range(count - 1, -1, -1)]
         return [(d, *self.totals(d)) for d in dates]
+
+    def app_history(self, name, count=30, day=None):
+        """[(date, sent, received)] of one program, oldest first."""
+        return [(d, *self.usage(d).get(name, (0, 0)))
+                for d, _, _ in self.history(count, day)]
 
     def top_apps(self, count=30, limit=10, day=None):
         """[(name, bytes)] with the most traffic over the last days."""
@@ -424,7 +453,8 @@ class Store:
     def prune_paths(self):
         """Forget paths of programs that nothing refers to any more."""
         used = (set(self.data["blocked"]) | set(self.data["limits"])
-                | set(self.data.get("auto_rules", {})) | self._priority_name())
+                | set(self.data.get("auto_rules", {}))
+                | set(self.data.get("schedules", {})) | self._priority_name())
         for apps in self.data["days"].values():
             used.update(apps)
         paths = self.data.get("paths", {})
@@ -454,7 +484,7 @@ class Store:
             # On disk before the rename, or a power cut can leave an empty file.
             f.flush()
             os.fsync(f.fileno())
-        os.replace(self.path + ".tmp", self.path)
+        _retrying(lambda: os.replace(self.path + ".tmp", self.path))
 
 
 def score(series, sent):
