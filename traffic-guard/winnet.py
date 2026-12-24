@@ -142,6 +142,14 @@ def rule_name(path):
     return "TrafficGuard_" + hashlib.sha1(path.lower().encode()).hexdigest()[:12]
 
 
+def long_path(path):
+    """netsh rejects short 8.3 names such as C:\\PROGRA~1."""
+    k = system_dll("kernel32")
+    k.GetLongPathNameW.argtypes = [C.c_wchar_p, C.c_wchar_p, C.c_uint32]
+    buf = C.create_unicode_buffer(32768)
+    return buf.value if k.GetLongPathNameW(path, buf, len(buf)) else path
+
+
 def is_blocked(path):
     return netsh("show", "rule", f"name={rule_name(path)}").returncode == 0
 
@@ -149,7 +157,7 @@ def is_blocked(path):
 def block(path):
     for direction in ("out", "in"):
         p = netsh("add", "rule", f"name={rule_name(path)}", f"dir={direction}",
-                  "action=block", f"program={path}")
+                  "action=block", f"program={long_path(path)}")
         if p.returncode:
             unblock(path)
             raise OSError("Брандмауэр Windows отклонил правило")

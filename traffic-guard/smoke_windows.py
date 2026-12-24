@@ -53,17 +53,7 @@ with tempfile.TemporaryDirectory() as folder:
     app = main.App(root, data_path=os.path.join(folder, "state.json"))
     try:
         app.paths["tg smoke test.exe"] = [program]
-        import ctypes, subprocess
-        long_buf = ctypes.create_unicode_buffer(1000)
-        ctypes.windll.kernel32.GetLongPathNameW(program, long_buf, 1000)
-        for label, path in (("as is", program), ("long", long_buf.value),
-                            ("no spaces", winnet.system_exe("where.exe"))):
-            args = [winnet.system_exe("netsh.exe"), "advfirewall", "firewall", "add",
-                    "rule", "name=tg_diag", "dir=out", "action=block", f"program={path}"]
-            r = subprocess.run(args, capture_output=True)
-            print("DIAG", label, repr(path), r.returncode, r.stdout.decode("cp866", "replace").split())
-        winnet.netsh("delete", "rule", "name=tg_diag")
-        error = app.block("tg smoke test.exe")
+        error = app.block("tg smoke test.exe")  # the temp path is a short 8.3 one
         check(error is None, f"block ({error})")
         check(winnet.is_blocked(program), "firewall rule exists")
         check(app.unblock("tg smoke test.exe") is None, "unblock")
