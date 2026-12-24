@@ -8,6 +8,8 @@ import socket
 import struct
 import subprocess
 
+import tools
+
 NO_WINDOW = 0x08000000
 
 
@@ -214,6 +216,15 @@ def unblock(path):
     netsh("delete", "rule", f"name={rule_name(path)}")
     if is_blocked(path):
         raise OSError("Не удалось удалить правило брандмауэра")
+
+
+def connections():
+    """[(protocol, local, remote, state, pid)] of all programs."""
+    p = run([system_exe("netstat.exe"), "-ano"])
+    if p.returncode:
+        raise OSError("netstat завершился с ошибкой")
+    # The data is ASCII; only the translated headings are not.
+    return tools.parse_netstat(p.stdout.decode("ascii", "replace"))
 
 
 def open_page(url):

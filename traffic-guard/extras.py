@@ -1,0 +1,378 @@
+"""Extra tools of the window: details of a program, schedules, notices about
+new programs, diagnosis, report and backup of the settings."""
+import datetime
+import os
+import socket
+import subprocess
+import threading
+import time
+import tkinter as tk
+from tkinter import filedialog, messagebox, simpledialog, ttk
+
+import core
+import tools
+import watch
+import winnet
+from widgets import DaysChart
+
+SCHEDULE_RETRY = 60
+NAMES_TO_TRY = ("github.com", "ya.ru", "microsoft.com")
+DETAIL_DAYS = 30
+
+
+def resolves(hosts=NAMES_TO_TRY):
+    """True if Windows finds the address of at least one well known site."""
+    for host in hosts:
+        try:
+            socket.getaddrinfo(host, 443)
+            return True
+        except OSError:
+            pass
+    return False
+
+
+class Extras:
+    """Part of App."""
+
+    def init_extras(self):
+        self.schedule_retry = {}
+        self.details = None
+        # Programs seen before this start are not "new".
+        self.known_programs = set(self.paths)
+        for apps in self.store.data["days"].values():
+            self.known_programs.update(apps)
+
+    # ----- schedules ------------------------------------------------------
+    def current_window(self, name):
+        """(stamp, end as unix time) of the active window, or None."""
+        rule = self.store.data.get("schedules", {}).get(name)
+        window = rule and tools.schedule_window(rule, datetime.datetime.now())
+        if not window:
+            return None
+        return (window[0].isoformat(timespec="minutes"),
+                int(window[1].timestamp()))
+
+    def scheduled_until(self, name):
+        """End of the pause if it was made by the schedule, else None."""
+        window = self.current_window(name)
+        data = self.store.data
+        if (window and data.get("schedule_done", {}).get(name) == window[0]
+                and data.get("pause", {}).get(name) == window[1]):
+            return window[1]
+        return None
+
+    def schedule_step(self):
+        """Pause programs whose daily window has begun.
+
+        Once per window: a program opened by hand stays open until the next.
+        """
+        data = self.store.data
+        for name in list(data.get("schedules", {})):
+            window = self.current_window(name)
+            if not window or name in core.PROTECTED:
+                continue
+            stamp, end = window
+            done = data.setdefault("schedule_done", {})
+            if (done.get(name) == stamp
+                    or (name in data["blocked"] and not self.held(name))
+                    or not self.known_paths(name)
+                    or time.monotonic() < self.schedule_retry.get(name, 0)):
+                continue
+            done[name] = stamp  # saved together with the path
+            self.start_pause_until(name, end)
+            if name not in data["blocked"]:
+                done.pop(name, None)
+                self.schedule_retry[name] = time.monotonic() + SCHEDULE_RETRY
+
+    def skip_schedule(self, names):
+        """The user opened these by hand: not again in the current window."""
+        for name in names:
+            window = self.current_window(name)
+            if window:
+                self.store.data.setdefault("schedule_done", {})[name] = window[0]
+
+    def set_schedule(self, name, rule):
+        """rule: [start, end] in minutes, or None. Returns an error or None."""
+        data = self.store.data
+        error = None
+        if self.scheduled_until(name):
+            error = self.unblock(name)
+        data.get("schedule_done", {}).pop(name, None)
+        self.schedule_retry.pop(name, None)
+        if rule:
+            data.setdefault("schedules", {})[name] = rule
+        else:
+            data.get("schedules", {}).pop(name, None)
+        self.schedule_step()
+        self.save()
+        return error
+
+    def ask_schedule(self, name=None):
+        name = name or self.selected()
+        if not name:
+            return
+        if name in core.PROTECTED or name == core.UNKNOWN:
+            messagebox.showinfo(
+                "Расписание", f"Для «{name}» расписание задать нельзя.")
+            return
+        rule = self.store.data.get("schedules", {}).get(name)
+        text = simpledialog.askstring(
+            "Расписание", f"В какие часы каждый день закрывать сеть для {name}?"
+            "\nНапример 23:00-07:00. Пусто — убрать расписание.\n"
+            "Действует, пока TrafficGuard запущен.", parent=self.root,
+            initialvalue=tools.range_text(rule).replace("–", "-") if rule
+            else "")
+        if text is None:
+            return
+        new = tools.parse_range(text)
+        if text.strip() and not new:
+            messagebox.showerror(
+                "Расписание", "Не понял время. Пример: 23:00-07:00")
+            return
+        error = self.set_schedule(name, new)
+        self.refresh()
+        if error:
+            messagebox.showerror("Не удалось разблокировать", error)
+
+    def pause_today(self):
+        self.pause_selected(tools.minutes_to_midnight(datetime.datetime.now()))
+
+    def pause_custom(self):
+        if not self.selected():
+            return
+        minutes = simpledialog.askinteger(
+            "Пауза", "На сколько минут закрыть сеть?", minvalue=1,
+            maxvalue=24 * 60, parent=self.root, initialvalue=30)
+        if minutes:
+            self.pause_selected(minutes)
+
+    # ----- new programs ---------------------------------------------------
+    def notify_step(self):
+        new = sorted(set(self.paths) - self.known_programs)
+        if not new:
+            return
+        self.known_programs.update(new)
+        if self.store.data.get("notify_new"):
+            self.alert("Новая программа в сети", "\n".join(
+                f"{n}  ({self.paths[n][-1]})" if self.paths[n] else n
+                for n in new[:5])
+                + (f"\n… и ещё {len(new) - 5}" if len(new) > 5 else ""))
+
+    def toggle_notify(self):
+        self.store.data["notify_new"] = not self.store.data.get("notify_new")
+        self.save()
+        self.update_notify_button()
+
+    def update_notify_button(self):
+        self.notify_button.config(
+            text="✓ Новые в сети" if self.store.data.get("notify_new")
+            else "○ Новые в сети")
+
+    # ----- details of one program ------------------------------------------
+    def show_details(self):
+        name = self.selected()
+        if not name:
+            return
+        self.close_details()
+        px, c = self.theme.px, self.theme.c
+        window = self.details = tk.Toplevel(self.root, background=c["bg"])
+        window.title(f"{name} — TrafficGuard")
+        window.geometry(f"{px(620)}x{px(600)}")
+        window.bind("<Escape>", lambda _: self.close_details())
+        box = ttk.Frame(window, padding=px(16))
+        box.pack(fill="both", expand=True)
+        ttk.Label(box, text=name, style="Title.TLabel").pack(anchor="w")
+        history = self.store.app_history(name, DETAIL_DAYS)
+        sums = [core.human(sum(s + r for _, s, r in history[-n:]))
+                for n in (1, 7, DETAIL_DAYS)]
+        ttk.Label(box, text="Сегодня: {}   ·   7 дней: {}   ·   30 дней: {}"
+                  .format(*sums)).pack(anchor="w")
+        rule = self.store.data.get("schedules", {}).get(name)
+        paths = self.known_paths(name)
+        info = "\n".join(paths) or "Путь к программе неизвестен."
+        if rule:
+            info += f"\nРасписание: сеть закрыта {tools.range_text(rule)}"
+        ttk.Label(box, text=info, style="Muted.TLabel", justify="left",
+                  wraplength=px(580)).pack(anchor="w", pady=(px(4), px(8)))
+        chart = DaysChart(box, self.theme, 160)
+        chart.pack(fill="x")
+        chart.show(history)
+        bar = ttk.Frame(box)
+        bar.pack(fill="x", pady=px(8))
+        ttk.Label(bar, text="Соединения сейчас").pack(side="left")
+        ttk.Button(bar, text="Обновить", command=lambda: self.load_connections(
+            name)).pack(side="right")
+        ttk.Button(bar, text="Расписание…", command=lambda: (
+            self.close_details(), self.ask_schedule(name))).pack(
+                side="right", padx=(0, px(8)))
+        self.connections = tk.Text(
+            box, height=6, wrap="none", font=(self.theme.mono, 10),
+            background=c["card"], foreground=c["text"], relief="flat",
+            highlightthickness=0, padx=px(10), pady=px(8))
+        self.connections.pack(fill="both", expand=True)
+        self.load_connections(name)
+
+    def close_details(self):
+        if self.details and self.details.winfo_exists():
+            self.details.destroy()
+        self.details = None
+
+    def show_connections(self, window, lines):
+        if window is not self.details or not window.winfo_exists():
+            return  # closed or replaced while netstat was running
+        self.connections.config(state="normal")
+        self.connections.delete("1.0", "end")
+        self.connections.insert("end", "\n".join(lines))
+        self.connections.config(state="disabled")
+
+    def load_connections(self, name):
+        window = self.details
+        self.show_connections(window, ["Читаю…"])
+
+        def work():
+            try:
+                mine = {}
+                found = []
+                for item in winnet.connections():
+                    pid = item[4]
+                    if pid not in mine:
+                        path = winnet.process_path(pid)
+                        mine[pid] = bool(path) and os.path.basename(
+                            path).lower() == name
+                    if mine[pid]:
+                        found.append(item)
+                lines = tools.connection_lines(found) or [
+                    "Открытых соединений нет."]
+            except (OSError, AttributeError, subprocess.SubprocessError) as e:
+                lines = [f"Не удалось прочитать: {e}"]
+            self.jobs.put(lambda: self.show_connections(window, lines))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # ----- why is there no internet ----------------------------------------
+    def diagnose(self):
+        if self.busy:
+            self.say("Подождите, идёт предыдущая операция…")
+            return
+        self.say("Проверяю: подключение, роутер, интернет, имена сайтов…")
+
+        def work():
+            found = winnet.adapters()
+            router = False
+            if found:
+                a = min(found, key=lambda x: x["total"])
+                router = any(winnet.ping(a["ip"], a["gateway"]) is not None
+                             for _ in range(3))
+            internet = watch.online()
+            return found, router, internet, internet and resolves()
+
+        self.background(work, self.diagnose_done)
+
+    def diagnose_done(self, outcome):
+        found, router, internet, names = outcome
+
+        def mark(ok):
+            return "да" if ok else "нет"
+
+        self.say(f"  подключение: {mark(found)}, роутер отвечает: "
+                 f"{mark(router)}, интернет: {mark(internet)}, имена сайтов: "
+                 f"{mark(names) if internet else 'не проверялись'}")
+        self.say(tools.diagnosis(bool(found), router, internet, names))
+        blocked = len(self.store.data["blocked"])
+        if blocked:
+            self.say(f"Кстати, TrafficGuard сейчас закрыл сеть программам: "
+                     f"{blocked}. Если не работает только одна — проверьте её "
+                     "в списке.")
+
+    # ----- report and backup -----------------------------------------------
+    def save_text(self, title, extension, initial, text):
+        path = filedialog.asksaveasfilename(
+            parent=self.root, title=title, defaultextension=extension,
+            filetypes=[(extension[1:].upper(), "*" + extension)],
+            initialfile=initial)
+        if not path:
+            return False
+        try:
+            with open(path, "w", encoding="utf-8", errors="replace") as f:
+                f.write(text)
+        except OSError as error:
+            messagebox.showerror("Не удалось сохранить", str(error))
+            return False
+        return True
+
+    def export_report(self):
+        self.save_text("Отчёт", ".html", f"trafficguard-{core.today()}.html",
+                       tools.report_html(self.store, self.history_days))
+
+    def export_settings(self):
+        self.save_text("Сохранить настройки", ".json",
+                       "trafficguard-settings.json",
+                       tools.backup_text(self.store.data))
+
+    def import_settings(self):
+        path = filedialog.askopenfilename(
+            parent=self.root, title="Загрузить настройки",
+            filetypes=[("JSON", "*.json")])
+        if not path:
+            return
+        try:
+            if os.path.getsize(path) > 2 * 1024 * 1024:
+                raise ValueError("файл слишком большой")
+            with open(path, encoding="utf-8-sig") as f:
+                settings = tools.read_backup(f.read())
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Не удалось загрузить", str(error))
+            return
+        if not messagebox.askyesno(
+                "Загрузить настройки", "Заменить лимиты, расписания и отметки "
+                "авто-режима настройками из файла?\n\n"
+                f"Лимитов: {len(settings.get('limits', {}))}, расписаний: "
+                f"{len(settings.get('schedules', {}))}."):
+            return
+        errors = self.apply_settings(settings)
+        self.update_notify_button()
+        self.refresh()
+        if errors:
+            messagebox.showerror("Загружено не полностью", "\n".join(errors))
+
+    def apply_settings(self, settings):
+        """Returns a list of error texts."""
+        data, errors = self.store.data, []
+        limits = settings.get("limits", {})
+        for name in set(data["limits"]) | set(limits):
+            new = limits.get(name)
+            if new and (name in core.PROTECTED or name == core.UNKNOWN):
+                new = {"mb": new["mb"], "block": False}
+            if data["limits"].get(name) != new:
+                error = self.apply_limit(
+                    name, new["mb"] if new else 0, bool(new and new["block"]))
+                if error:
+                    errors.append(f"{name}: {error}")
+        total = settings.get("total_limit", 0)
+        if total != data.get("total_limit", 0):
+            self.store.set_total_limit(total)
+        month = settings.get("month_limit")
+        if month and month != data.get("month_limit"):
+            self.store.set_month_limit(month["mb"], month["day"])
+        data["auto_rules"] = {
+            n: m for n, m in settings.get("auto_rules", {}).items()
+            if n not in core.PROTECTED}
+        schedules = settings.get("schedules", {})
+        for name in set(data.get("schedules", {})) | set(schedules):
+            new = None if name in core.PROTECTED else schedules.get(name)
+            if data.get("schedules", {}).get(name) != new:
+                error = self.set_schedule(name, new)
+                if error:
+                    errors.append(f"{name}: {error}")
+        data["notify_new"] = settings.get("notify_new", False)
+        self.save()
+        return errors
+
+    def settings_menu(self):
+        menu = self.new_menu()
+        menu.add_command(label="Сохранить в файл…", command=self.export_settings)
+        menu.add_command(label="Загрузить из файла…",
+                         command=self.import_settings)
+        button = self.settings_button
+        self.popup(menu, button.winfo_rootx() + button.winfo_width(),
+                   button.winfo_rooty())
