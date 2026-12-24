@@ -3,6 +3,7 @@ import ctypes as C
 import hashlib
 import json
 import os
+import shutil
 import socket
 import struct
 import subprocess
@@ -186,6 +187,67 @@ def unblock(path):
     netsh("delete", "rule", f"name={rule_name(path)}")
     if is_blocked(path):
         raise OSError("Не удалось удалить правило брандмауэра")
+
+
+TASK = "TrafficGuard"
+
+
+def install_dir():
+    """Program Files\\TrafficGuard, taken from the registry.
+
+    Not from %ProgramFiles%: a user without rights can set that variable.
+    """
+    import winreg
+    with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion", 0,
+            winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+        return os.path.join(winreg.QueryValueEx(key, "ProgramFilesDir")[0], TASK)
+
+
+def quoted(text):
+    """A PowerShell single-quoted string."""
+    for mark in "'\u2018\u2019\u201a\u201b":  # all of them end such a string
+        text = text.replace(mark, mark * 2)
+    return f"'{text}'"
+
+
+def enable_autostart(source):
+    """Copy the exe to Program Files and start that copy at logon.
+
+    The task runs elevated without asking, so it must not point to a file that
+    any program of the user could replace.
+    """
+    folder = install_dir()
+    os.makedirs(folder, exist_ok=True)
+    target = os.path.join(folder, "TrafficGuard.exe")
+    if os.path.normcase(os.path.abspath(source)) != os.path.normcase(target):
+        shutil.copyfile(source, target)
+    powershell(
+        "$u=[Security.Principal.WindowsIdentity]::GetCurrent().Name;"
+        f"$a=New-ScheduledTaskAction -Execute {quoted(target)} "
+        "-Argument '--minimized';"
+        "$t=New-ScheduledTaskTrigger -AtLogOn -User $u;"
+        "$p=New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive "
+        "-RunLevel Highest;"
+        # The defaults would stop the task after 3 days and skip it on battery.
+        "$s=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries "
+        "-DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero);"
+        f"Register-ScheduledTask -TaskName {quoted(TASK)} -Action $a "
+        "-Trigger $t -Principal $p -Settings $s -Force | Out-Null")
+
+
+def autostart_enabled():
+    return bool(powershell(
+        f"Get-ScheduledTask | Where-Object TaskName -eq {quoted(TASK)} "
+        "| ForEach-Object TaskName"))
+
+
+def disable_autostart():
+    """Remove the task. The copy in Program Files stays: it may be running."""
+    if autostart_enabled():
+        powershell(f"Unregister-ScheduledTask -TaskName {quoted(TASK)} "
+                   "-Confirm:$false")
 
 
 DO_KEY = r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization"

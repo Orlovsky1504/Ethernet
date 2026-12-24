@@ -14,9 +14,10 @@ import core
 import winnet
 from etw import TrafficMonitor
 from theme import Theme
-from widgets import Card, DaysChart, SpeedChart, TopChart
+from widgets import Card, DaysChart, MiniWindow, SpeedChart, TopChart
 
 TARGETS = ("1.1.1.1", "8.8.8.8", "77.88.8.8")
+PAUSES = ((15, "15 минут"), (60, "1 час"), (180, "3 часа"))
 DATA = os.path.join(os.environ.get("APPDATA", "."), "TrafficGuard", "state.json")
 
 
@@ -25,6 +26,9 @@ class App:
         self.root = root
         self.store = core.Store(data_path)
         self.retry_unblock = 0.0
+        self.retry_pause = {}    # name -> when to try to lift a pause again
+        self.retry_block = {}    # name -> when to try a failed limit block again
+        self.mini = self.menu = None
         self.pids = {}           # pid -> (name, time of lookup)
         self.paths = self.store.data.setdefault("paths", {})  # name -> exe paths
         self.speed = {}
@@ -68,6 +72,7 @@ class App:
         """(Re)create all widgets; also used to switch the theme."""
         for child in self.root.winfo_children():
             child.destroy()
+        self.mini = self.menu = None
         self.theme = Theme(self.root, self.store.data.get("theme", "dark"))
         px = self.theme.px
         side = ttk.Frame(self.root, style="Side.TFrame", padding=px(12))
@@ -88,6 +93,12 @@ class App:
         ttk.Button(side, style="Nav.TButton", command=self.toggle_theme,
                    text="☀ Светлая тема" if self.theme.name == "dark"
                    else "☾ Тёмная тема").pack(side="bottom", fill="x")
+        self.autostart_button = ttk.Button(
+            side, style="Nav.TButton", command=self.toggle_autostart)
+        self.autostart_button.pack(side="bottom", fill="x")
+        self.update_autostart_button()
+        ttk.Button(side, style="Nav.TButton", text="▣ Мини-окно",
+                   command=self.show_mini).pack(side="bottom", fill="x")
         self.status = ttk.Label(side, style="Side.TLabel")
         self.status.pack(side="bottom", anchor="w", pady=px(8), padx=px(4))
         self.show_page(self.page)
@@ -128,15 +139,17 @@ class App:
         self.cards = {}
         for column, (key, title) in enumerate((
                 ("down", "СКАЧАНО"), ("up", "ОТДАНО"), ("speed", "СЕЙЧАС"),
-                ("limit", "ЛИМИТ НА ДЕНЬ"))):
+                ("limit", "ЛИМИТ НА ДЕНЬ"), ("month", "ЗА МЕСЯЦ"))):
             card = self.cards[key] = Card(cards, self.theme, title)
             card.grid(row=0, column=column, sticky="nsew",
                       padx=(0 if column == 0 else px(10), 0))
             cards.columnconfigure(column, weight=1, uniform="card")
-        limit = self.cards["limit"]
-        for widget in (limit, *limit.winfo_children()):
-            widget.bind("<Button-1>", lambda _: self.total_limit())
-            widget.configure(cursor="hand2")
+        for key, command in (("limit", self.total_limit),
+                             ("month", self.month_limit)):
+            card = self.cards[key]
+            for widget in (card, *card.winfo_children()):
+                widget.bind("<Button-1>", lambda _, run=command: run())
+                widget.configure(cursor="hand2")
 
         self.speed_chart = SpeedChart(frame, self.theme, 120)
         self.speed_chart.pack(fill="x", pady=px(10))
@@ -157,7 +170,8 @@ class App:
                 ("Заблокировать", "Danger.TButton", self.block_selected),
                 ("Разблокировать", "TButton", self.unblock_selected),
                 ("Лимит…", "TButton", self.limit_selected),
-                ("Открыть папку", "TButton", self.open_folder)):
+                ("Открыть папку", "TButton", self.open_folder),
+                ("Пауза ▾", "TButton", self.pause_menu)):
             button = ttk.Button(actions, text=text, style=style, command=command,
                                 state="disabled")
             button.pack(side="left", padx=(0, px(8)))
@@ -190,7 +204,7 @@ class App:
 
     def build_history(self, frame):
         px = self.theme.px
-        self.heading(frame, "История", "Хранятся последние 30 дней на этом компьютере.")
+        self.heading(frame, "История", f"Хранятся последние {core.KEEP_DAYS} дня на этом компьютере.")
         bar = ttk.Frame(frame)
         bar.pack(fill="x", pady=(0, px(10)))
         self.period = {}
@@ -267,6 +281,7 @@ class App:
             self.speed = {k: v / elapsed for k, v in current.items()}
             self.samples.append((down / elapsed, up / elapsed))
             self.check_limits()
+            self.check_pauses()
             self.check_total()
             self.refresh()
             if self.page == "history":
@@ -293,6 +308,10 @@ class App:
         note, tag = core.HINTS.get(name, ""), ""
         if name in self.store.data["blocked"]:
             note, tag = "ЗАБЛОКИРОВАНО", "blocked"
+            until = self.store.data.get("pause", {}).get(name)
+            if until:
+                left = max(int(until - time.time() + 59) // 60, 0)
+                note = f"Пауза: ещё {left} мин"
             if self.new_paths(name):
                 note, tag = "Блокировка неполная: появился новый путь", "warn"
         elif self.store.limit_reached(name):
@@ -357,10 +376,25 @@ class App:
             share = 100 * (sent + received) / (mb * 1024 * 1024)
             color = ("danger" if share >= 100 else
                      "warn" if share >= 80 else "text")
-            self.cards["limit"].show(f"{share:.0f}%", f"из {mb} МБ · изменить",
+            self.cards["limit"].show(f"{share:.0f}%", f"из {core.human(mb * 1024 * 1024)}",
                                      self.theme.c[color])
         else:
             self.cards["limit"].show("—", "нажмите, чтобы задать")
+        month = self.store.month()
+        used = self.store.month_used()
+        if month["mb"]:
+            share = 100 * used / (month["mb"] * 1024 * 1024)
+            color = ("danger" if share >= 100 else
+                     "warn" if share >= 80 else "text")
+            self.cards["month"].show(
+                core.human(used),
+                f"{share:.0f}% из {core.human(month['mb'] * 1024 * 1024)}",
+                self.theme.c[color])
+        else:
+            self.cards["month"].show(core.human(used), "задать лимит",
+                                     self.theme.c["text"])
+        if self.mini:
+            self.mini.show(down, up, sent + received)
         self.speed_chart.show(self.samples)
         alive = self.monitor.alive()
         self.status.config(
@@ -371,10 +405,12 @@ class App:
         choice = self.tree.selection()
         name = choice[0] if choice else None
         blocked = name in self.store.data["blocked"]
+        paused = name in self.store.data.get("pause", {})
+        free = bool(name) and name not in core.PROTECTED
+        known = bool(name and self.known_paths(name))
         enabled = (
-            bool(name) and name not in core.PROTECTED
-            and (not blocked or bool(self.new_paths(name))),
-            blocked, bool(name), bool(name and self.known_paths(name)))
+            free and (not blocked or paused or bool(self.new_paths(name))),
+            blocked, bool(name), known, free and known and not blocked)
         for button, on in zip(self.actions, enabled):
             button.state(["!disabled" if on else "disabled"])
 
@@ -385,21 +421,129 @@ class App:
         self.tree.selection_set(item)
         self.update_actions()
         c = self.theme.c
-        menu = tk.Menu(self.tree, tearoff=False, background=c["card"],
-                       foreground=c["text"], activebackground=c["select"],
-                       activeforeground=c["text"], font=self.theme.font())
+        menu = self.new_menu()
         for button, command in zip(self.actions, (
                 self.block_selected, self.unblock_selected,
                 self.limit_selected, self.open_folder)):
             menu.add_command(label=button.cget("text"), command=command,
                              state="disabled" if button.instate(["disabled"])
                              else "normal")
+        if not self.actions[4].instate(["disabled"]):
+            for minutes, title in PAUSES:
+                menu.add_command(
+                    label=f"Пауза на {title}",
+                    command=lambda m=minutes: self.pause_selected(m))
         menu.add_command(label="Копировать пути", command=self.copy_paths,
                          state="normal" if self.known_paths(item) else "disabled")
+        self.popup(menu, event.x_root, event.y_root)
+
+    def new_menu(self):
+        """The previous popup is destroyed, or every click would leave one."""
+        if self.menu:
+            self.menu.destroy()
+        c = self.theme.c
+        self.menu = tk.Menu(self.tree, tearoff=False, background=c["card"],
+                            foreground=c["text"], activebackground=c["select"],
+                            activeforeground=c["text"], font=self.theme.font())
+        return self.menu
+
+    def popup(self, menu, x, y):
         try:
-            menu.tk_popup(event.x_root, event.y_root)
+            menu.tk_popup(x, y)
         finally:
             menu.grab_release()
+
+    def pause_menu(self):
+        menu = self.new_menu()
+        for minutes, title in PAUSES:
+            menu.add_command(label=f"На {title}",
+                             command=lambda m=minutes: self.pause_selected(m))
+        button = self.actions[4]
+        self.popup(menu, button.winfo_rootx(),
+                   button.winfo_rooty() + button.winfo_height())
+
+    def pause_selected(self, minutes):
+        """Block now and unblock by itself. Never shortens a permanent block."""
+        name = self.selected()
+        if not name or name in self.store.data["blocked"]:
+            return
+        pause = self.store.data.setdefault("pause", {})
+        pause[name] = int(time.time()) + minutes * 60  # saved with the path
+        error = self.block(name)
+        if name not in self.store.data["blocked"]:
+            pause.pop(name, None)
+            self.save()
+        self.refresh()
+        if error:
+            messagebox.showerror("Не удалось заблокировать", error)
+
+    def check_pauses(self):
+        now = time.time()
+        for name, until in list(self.store.data.get("pause", {}).items()):
+            if now >= until and time.monotonic() >= self.retry_pause.get(name, 0):
+                if self.unblock(name):
+                    self.retry_pause[name] = time.monotonic() + 60
+
+    def month_limit(self):
+        month = self.store.month()
+        mb = simpledialog.askinteger(
+            "Лимит на месяц", "Объём тарифа, МБ в месяц (0 — без лимита):",
+            minvalue=0, maxvalue=core.MAX_LIMIT_MB, parent=self.root,
+            initialvalue=month["mb"])
+        if mb is None:
+            return
+        day = simpledialog.askinteger(
+            "Расчётный период", "С какого числа начинается месяц (1–31):",
+            minvalue=1, maxvalue=31, parent=self.root,
+            initialvalue=month["day"])
+        if day is not None:
+            self.store.set_month_limit(mb, day)
+            self.save()
+            self.refresh()
+
+    def show_mini(self):
+        if not self.mini:
+            self.mini = MiniWindow(self.root, self.theme, self.hide_mini)
+            self.root.withdraw()
+            self.refresh_cards()
+
+    def hide_mini(self):
+        if self.mini:
+            self.mini.destroy()
+            self.mini = None
+            self.root.deiconify()
+
+    def update_autostart_button(self):
+        self.autostart_button.config(
+            text="✓ Автозапуск" if self.store.data.get("autostart")
+            else "○ Автозапуск")
+
+    def toggle_autostart(self):
+        if self.store.data.get("autostart"):
+            if not messagebox.askyesno("Автозапуск", "Отключить запуск вместе с Windows?"):
+                return
+            work, state = winnet.disable_autostart, False
+        else:
+            if not getattr(sys, "frozen", False):
+                messagebox.showinfo(
+                    "Автозапуск", "Доступен только в готовом TrafficGuard.exe.")
+                return
+            if not messagebox.askyesno(
+                    "Автозапуск", "Запускать TrafficGuard при входе в Windows?\n\n"
+                    "Копия программы будет помещена в Program Files. После "
+                    "обновления выключите и снова включите автозапуск."):
+                return
+            source = sys.executable
+            work, state = lambda: winnet.enable_autostart(source), True
+
+        def done(_):
+            self.store.data["autostart"] = state
+            self.save()
+            self.update_autostart_button()
+            messagebox.showinfo("Автозапуск", "Включён." if state else "Отключён.")
+
+        self.background(work, done, failed=lambda text: messagebox.showerror(
+            "Автозапуск", text))
 
     def double_click(self, event):
         if self.tree.identify_row(event.y):  # not on a column heading
@@ -505,6 +649,7 @@ class App:
         else:
             self.store.data["blocked"].pop(name, None)
             self.store.data.get("auto_blocked", {}).pop(name, None)
+            self.store.data.get("pause", {}).pop(name, None)
         self.save()
         return error_text
 
@@ -515,6 +660,7 @@ class App:
         paths = "\n".join(self.known_paths(name))
         if messagebox.askyesno("Блокировка", f"Закрыть доступ в сеть для {name}?\n\n{paths}"):
             self.store.data.get("auto_blocked", {}).pop(name, None)
+            self.store.data.get("pause", {}).pop(name, None)  # now permanent
             error = self.block(name)
             self.refresh()
             if error:
@@ -534,13 +680,15 @@ class App:
             return
         mb = simpledialog.askinteger(
             "Дневной лимит", f"Лимит для {name}, МБ в день (0 — убрать):",
-            minvalue=0, maxvalue=core.MAX_LIMIT_MB, parent=self.root)
+            minvalue=0, maxvalue=core.MAX_LIMIT_MB, parent=self.root,
+            initialvalue=self.store.data["limits"].get(name, {}).get("mb", 0))
         if mb is None:
             return
         auto = mb > 0 and name not in core.PROTECTED and messagebox.askyesno(
             "Лимит", "Блокировать автоматически при превышении?\n"
             "(«Нет» — только предупредить)")
         self.store.set_limit(name, mb, auto)
+        self.retry_block.pop(name, None)
         # A block made by the old limit is lifted if the new one allows traffic.
         if name in self.store.data.get("auto_blocked", {}) and not (
                 auto and self.store.limit_reached(name)):
@@ -570,30 +718,65 @@ class App:
             error = None
             blocked = self.store.data["blocked"]
             # A block left over from yesterday's limit now belongs to today,
-            # otherwise the next unblock retry would lift it.
-            if rule["block"] and (name not in blocked or name in auto):
+            # otherwise the next unblock retry would lift it. The same for a
+            # pause: its end must not open a program that is over the limit.
+            paused = (rule["block"]
+                      and self.store.data.get("pause", {}).pop(name, None))
+            if rule["block"] and (name not in blocked or name in auto or paused):
                 auto[name] = core.today()  # saved together with the path
                 if name not in blocked or self.known_paths(name):
                     error = self.block(name)
                 if name not in blocked:
                     del auto[name]
+                    self.retry_block[name] = time.monotonic() + 60
             suffix = (" Доступ закрыт." if not error
                       and name in self.store.data["blocked"] else "")
             if error:
                 suffix += f"\n{error}"
             self.save()
-            self.root.bell()
-            self.root.after(50, lambda n=name, m=rule["mb"], s=suffix:
-                            messagebox.showwarning(
-                                "Лимит превышен", f"{n}: больше {m} МБ за сегодня.{s}"))
+            self.alert("Лимит превышен", f"{name}: больше {rule['mb']} МБ за сегодня.{suffix}")
+        self.retry_failed_blocks()
+
+    def retry_failed_blocks(self):
+        """A limit block that failed is tried again while the limit holds."""
+        for name, when in list(self.retry_block.items()):
+            if time.monotonic() < when:
+                continue
+            rule = self.store.data["limits"].get(name)
+            if (not rule or not rule["block"] or name in self.store.data["blocked"]
+                    or not self.store.limit_reached(name)):
+                del self.retry_block[name]
+                continue
+            auto = self.store.data.setdefault("auto_blocked", {})
+            auto[name] = core.today()
+            self.block(name)
+            if name in self.store.data["blocked"]:
+                del self.retry_block[name]
+            else:
+                del auto[name]
+                self.retry_block[name] = time.monotonic() + 60
+
+    def alert(self, title, text):
+        self.root.bell()
+        # A hidden window cannot own a visible dialog.
+        self.root.after(50, lambda: messagebox.showwarning(
+            title, text, parent=self.mini or self.root))
 
     def check_total(self):
         mb = self.store.total_exceeded()
         if mb:
             self.save()
-            self.root.bell()
-            self.root.after(50, lambda: messagebox.showwarning(
-                "Общий лимит", f"За сегодня израсходовано больше {mb} МБ."))
+            self.alert("Общий лимит", f"За сегодня израсходовано больше {mb} МБ.")
+        mb = self.store.month_exceeded()
+        if mb:
+            self.save()
+            self.alert("Лимит на месяц", f"Израсходовано больше {mb} МБ за месяц.")
+        near = self.store.near_limits()
+        if near:
+            self.save()
+            names = {core.TOTAL: "Общий лимит на день", core.MONTH: "Лимит на месяц"}
+            self.alert("Лимит почти израсходован", "\n".join(
+                f"{names.get(key, key)}: больше 80% от {mb} МБ." for key, mb in near))
 
     def p2p(self):
         try:
@@ -605,9 +788,13 @@ class App:
             elif messagebox.askyesno(
                     "Раздача обновлений", "Запретить Windows раздавать обновления "
                     "другим компьютерам? Сами обновления продолжат скачиваться."):
-                before = winnet.get_p2p_policy()
-                winnet.set_p2p_policy(0)
-                data["p2p_before"] = before
+                data["p2p_before"] = winnet.get_p2p_policy()
+                try:
+                    self.store.save()  # the original is on disk before the change
+                    winnet.set_p2p_policy(0)
+                except OSError:
+                    del data["p2p_before"]
+                    raise
             self.save()
             self.update_p2p_button()
         except OSError as error:
@@ -658,10 +845,10 @@ class App:
         self.log.see("end")
         self.log.config(state="disabled")
 
-    def background(self, work, done):
+    def background(self, work, done, failed=None):
         """Run slow work in a thread; deliver the result to the UI thread."""
         if self.busy:
-            self.say("Подождите, идёт предыдущая операция…")
+            (failed or self.say)("Подождите, идёт предыдущая операция…")
             return
         self.busy = True
 
@@ -675,7 +862,7 @@ class App:
                 self.jobs.put(lambda: finish(done, result))
             except Exception as error:
                 message = f"Ошибка: {error}"
-                self.jobs.put(lambda: finish(self.say, message))
+                self.jobs.put(lambda: finish(failed or self.say, message))
 
         threading.Thread(target=runner, daemon=True).start()
 
@@ -811,6 +998,14 @@ class App:
             pass
 
     def close(self):
+        pauses = list(self.store.data.get("pause", {}))
+        if pauses and messagebox.askyesno(
+                "Паузы", "Снять паузы перед выходом?\nИначе программы останутся "
+                "заблокированы до следующего запуска TrafficGuard."):
+            for name in pauses:
+                error = self.unblock(name)
+                if error:
+                    messagebox.showerror("Не удалось разблокировать", error)
         if self.after_id:
             self.root.after_cancel(self.after_id)
         self.save()
@@ -824,7 +1019,9 @@ def main():
     if os.name != "nt":
         sys.exit("TrafficGuard работает только в Windows 10/11.")
     if not ctypes.windll.shell32.IsUserAnAdmin():
-        args = sys.argv[1:] if getattr(sys, "frozen", False) else [os.path.abspath(__file__)]
+        args = sys.argv[1:]
+        if not getattr(sys, "frozen", False):
+            args = [os.path.abspath(__file__), *args]
         ctypes.windll.shell32.ShellExecuteW(
             None, "runas", sys.executable, subprocess.list2cmdline(args), None, 1)
         return
@@ -841,6 +1038,8 @@ def main():
         pass
     root = tk.Tk()
     App(root)
+    if "--minimized" in sys.argv:
+        root.iconify()
     root.mainloop()
     del mutex
 

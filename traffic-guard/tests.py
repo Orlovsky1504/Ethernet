@@ -1,4 +1,5 @@
 import ctypes as C
+import datetime
 import json
 import os
 import struct
@@ -9,6 +10,7 @@ from unittest import mock
 import core
 import etw
 import main
+import winnet
 
 
 class Tests(unittest.TestCase):
@@ -185,6 +187,73 @@ class Tests(unittest.TestCase):
                 core.Store(os.path.join(folder, "s.json")).save()
             self.assertEqual(calls, ["sync", "rename"])
 
+    def test_billing_period(self):
+        for start, day, expected in (
+                (1, "2026-03-15", "2026-03-01"), (20, "2026-03-15", "2026-02-20"),
+                (20, "2026-03-20", "2026-03-20"), (31, "2026-04-30", "2026-04-30"),
+                (31, "2026-03-05", "2026-02-28"), (10, "2026-01-05", "2025-12-10")):
+            self.assertEqual(core.period_start(start, day), expected, (start, day))
+
+    def test_month_limit_once_per_period(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = core.Store(os.path.join(folder, "s.json"))
+            store.set_month_limit(2, 10)
+            store.add("a.exe", 1_500_000, 0, day="2026-03-09")  # previous period
+            store.add("a.exe", 1_500_000, 0, day="2026-03-10")
+            self.assertEqual(store.month_used("2026-03-12"), 1_500_000)
+            self.assertIsNone(store.month_exceeded("2026-03-12"))
+            store.add("a.exe", 1_000_000, 0, day="2026-03-12")
+            self.assertEqual(store.month_exceeded("2026-03-12"), 2)
+            self.assertIsNone(store.month_exceeded("2026-03-13"))
+            store.add("a.exe", 3_000_000, 0, day="2026-04-10")
+            self.assertEqual(store.month_exceeded("2026-04-10"), 2)
+
+    def test_warning_at_80_percent_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "s.json")
+            store = core.Store(path)
+            store.set_limit("a.exe", 10, False)
+            store.set_total_limit(10)
+            store.set_month_limit(10, 1)
+            store.add("a.exe", 9 * 1024 * 1024, 0)
+            self.assertEqual(store.near_limits(), [
+                ("a.exe", 10), (core.TOTAL, 10), (core.MONTH, 10)])
+            self.assertEqual(store.near_limits(), [])
+            store.save()
+            loaded = core.Store(path)
+            self.assertIsNone(loaded.damaged_copy)
+            self.assertEqual(loaded.near_limits(), [])
+            loaded.set_total_limit(11)
+            self.assertEqual(loaded.near_limits(), [(core.TOTAL, 11)])
+
+    def test_new_settings_survive_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "s.json")
+            store = core.Store(path)
+            store.set_month_limit(0, 25)
+            store.data.update(pause={"a.exe": 123}, autostart=True)
+            store.save()
+            loaded = core.Store(path)
+            self.assertIsNone(loaded.damaged_copy)
+            self.assertEqual(loaded.data, store.data)
+
+    def test_keeps_a_whole_billing_month(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = core.Store(os.path.join(folder, "s.json"))
+            for i in range(70):
+                day = datetime.date(2026, 1, 1) + datetime.timedelta(days=i)
+                store.add("a.exe", 1, 0, day=day.isoformat())
+            store.save()
+            self.assertEqual(len(store.data["days"]), core.KEEP_DAYS)
+
+    def test_human_never_shows_1024(self):
+        self.assertEqual(core.human(1024 * 1024 - 1), "1.0 МБ")
+        self.assertEqual(core.human(1023), "1023 Б")
+
+    def test_powershell_quoting(self):
+        self.assertEqual(winnet.quoted("C:/O'Brien\u2019s"),
+                         "'C:/O''Brien\u2019\u2019s'")
+
 
 class AppTests(unittest.TestCase):
     """Window logic without a window: only the state and the firewall."""
@@ -196,6 +265,9 @@ class AppTests(unittest.TestCase):
         self.app.store = core.Store(os.path.join(folder.name, "s.json"))
         self.app.paths = self.app.store.data.setdefault("paths", {})
         self.app.pids, self.app.retry_unblock, self.app.saved = {}, 0.0, 0.0
+        self.app.retry_pause, self.app.retry_block, self.app.mini = {}, {}, None
+        self.app.refresh = mock.Mock()
+        self.app.selected = lambda: "a.exe"
         self.app.root = mock.Mock()
         self.program = os.path.join(folder.name, "a.exe")
         open(self.program, "w").close()
@@ -248,6 +320,75 @@ class AppTests(unittest.TestCase):
             for pid in (1, 2, 1):  # the last call is answered from the cache
                 self.app.name_of(pid)
         self.assertEqual(self.app.paths["b.exe"], ["/two/b.exe", "/one/b.exe"])
+
+    def pause(self, minutes=60):
+        with mock.patch.object(main.winnet, "block"):
+            self.app.pause_selected(minutes)
+
+    def test_pause_ends_by_itself(self):
+        self.pause()
+        with mock.patch.object(main.winnet, "unblock") as unblock:
+            self.app.check_pauses()
+            unblock.assert_not_called()
+            self.app.store.data["pause"]["a.exe"] = 0
+            self.app.check_pauses()
+        unblock.assert_called_once_with(self.program)
+        self.assertEqual(self.app.store.data["blocked"], {})
+        self.assertEqual(self.app.store.data["pause"], {})
+
+    def test_failed_end_of_pause_is_retried(self):
+        self.pause()
+        self.app.store.data["pause"]["a.exe"] = 0
+        with mock.patch.object(main.winnet, "unblock", side_effect=OSError("busy")):
+            self.app.check_pauses()
+        self.assertIn("a.exe", self.saved_state()["pause"])
+        self.app.retry_pause.clear()
+        with mock.patch.object(main.winnet, "unblock"):
+            self.app.check_pauses()
+        self.assertEqual(self.saved_state()["blocked"], {})
+
+    def test_pause_does_not_open_a_program_over_its_limit(self):
+        self.pause()
+        self.app.store.set_limit("a.exe", 1, True)
+        self.app.store.add("a.exe", 2_000_000, 0)
+        with mock.patch.object(main.winnet, "block"), \
+                mock.patch.object(main.winnet, "is_blocked", return_value=True):
+            self.app.check_limits()
+        self.assertEqual(self.app.store.data["pause"], {})
+        self.assertIn("a.exe", self.app.store.data["auto_blocked"])
+
+    def test_warn_only_limit_leaves_the_pause_temporary(self):
+        self.pause()
+        self.app.store.set_limit("a.exe", 1, False)
+        self.app.store.add("a.exe", 2_000_000, 0)
+        self.app.check_limits()
+        self.assertIn("a.exe", self.app.store.data["pause"])
+
+    def test_failed_limit_block_is_retried(self):
+        self.app.store.set_limit("a.exe", 1, True)
+        self.app.store.add("a.exe", 2_000_000, 0)
+        with mock.patch.object(main.winnet, "block", side_effect=OSError("no")), \
+                mock.patch.object(main.winnet, "is_blocked", return_value=False):
+            self.app.check_limits()
+        self.assertEqual(self.app.store.data["blocked"], {})
+        self.app.retry_block["a.exe"] = 0
+        with mock.patch.object(main.winnet, "block") as block:
+            self.app.check_limits()
+        block.assert_called_once_with(self.program)
+        self.assertEqual(self.app.store.data["auto_blocked"], {"a.exe": core.today()})
+        self.assertEqual(self.app.retry_block, {})
+
+    def test_update_policy_is_recorded_before_the_change(self):
+        def change(_):
+            self.assertIsNone(self.saved_state()["p2p_before"])
+            raise OSError("denied")
+
+        with mock.patch.object(main.messagebox, "askyesno", return_value=True), \
+                mock.patch.object(main.messagebox, "showerror"), \
+                mock.patch.object(main.winnet, "get_p2p_policy", return_value=None), \
+                mock.patch.object(main.winnet, "set_p2p_policy", change):
+            self.app.p2p()
+        self.assertNotIn("p2p_before", self.app.store.data)
 
 
 if __name__ == "__main__":

@@ -124,3 +124,32 @@ class TopChart(Chart):
                 start, y - px(4), start + max((end - start) * total / peak, 2),
                 y + px(4), fill=c["accent"], width=0)
             self.label(width - px(12), y, core.human(total), anchor="e")
+
+
+class MiniWindow(tk.Toplevel):
+    """Small always-on-top speed meter shown instead of the main window."""
+
+    def __init__(self, root, theme, restore):
+        super().__init__(root, background=theme.c["card"])
+        self.theme = theme
+        self.title("TrafficGuard")
+        self.resizable(False, False)
+        self.attributes("-topmost", True)
+        px = theme.px
+        box = ttk.Frame(self, style="Card.TFrame", padding=px(12))
+        box.pack(fill="both", expand=True)
+        self.lines = []
+        for color in ("down", "up", "muted"):
+            label = ttk.Label(box, style="Card.TLabel", width=24,
+                              foreground=theme.c[color])
+            label.pack(anchor="w")
+            self.lines.append(label)
+        button = ttk.Button(box, text="Развернуть", command=restore)
+        button.pack(fill="x", pady=(px(8), 0))
+        self.protocol("WM_DELETE_WINDOW", restore)
+
+    def show(self, down, up, total):
+        for label, text in zip(self.lines, (
+                f"↓ {core.human(down)}/с", f"↑ {core.human(up)}/с",
+                f"За сегодня: {core.human(total)}")):
+            label.config(text=text)

@@ -74,10 +74,40 @@ with tempfile.TemporaryDirectory() as folder:
         app.toggle_theme()
         root.update()
         check(not errors, f"all pages and both themes ({errors})")
+        app.show_mini()
+        root.update()
+        check(app.mini and root.state() == "withdrawn", "mini window")
+        app.hide_mini()
+        root.update()
+        check(app.mini is None and root.state() == "normal", "main window is back")
+
+        name = "tg smoke test.exe"
+        app.selected = lambda: name
+        app.pause_selected(60)
+        check(winnet.is_blocked(program), "pause blocks")
+        app.store.data["pause"][name] = 0
+        app.check_pauses()
+        check(not winnet.is_blocked(program), "pause ends by itself")
+        check(not errors, f"no errors in the window ({errors})")
         app.store.export_csv(os.path.join(folder, "history.csv"))
         step("CSV export")
     finally:
         app.close()
+
+if not winnet.autostart_enabled():  # never touch a real installation
+    with tempfile.TemporaryDirectory() as folder:
+        source = os.path.join(folder, "source.exe")
+        shutil.copy(winnet.system_exe("where.exe"), source)
+        try:
+            winnet.enable_autostart(source)
+            check(winnet.autostart_enabled(), "autostart task created")
+            check(os.path.exists(os.path.join(winnet.install_dir(),
+                                              "TrafficGuard.exe")),
+                  "copy in Program Files")
+        finally:
+            winnet.disable_autostart()
+            shutil.rmtree(winnet.install_dir(), ignore_errors=True)
+        check(not winnet.autostart_enabled(), "autostart task removed")
 
 before = winnet.get_p2p_policy()
 try:
