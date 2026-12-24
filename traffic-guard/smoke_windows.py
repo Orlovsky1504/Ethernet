@@ -143,6 +143,20 @@ with tempfile.TemporaryDirectory() as folder:
         check(not winnet.is_blocked(program) and not winnet.is_blocked(moved),
               "pause ends by itself")
         check(not errors, f"no errors in the window ({errors})")
+        app.set_priority(name, True)
+        app.speed = {name: 100_000}
+        app.priority_step()
+        app.qos_thread.join(90)
+        root.update()
+        app.refresh()
+        root.update()
+        check(app.priority_active() and name in " ".join(
+            winnet.qos_names()).lower() or "smoke test.exe" in " ".join(
+            winnet.qos_names()), f"priority rules in Windows ({winnet.qos_names()})")
+        check("steam.exe" in winnet.qos_names(), "background upload is limited")
+        app.clear_priority()
+        app.qos_thread.join(90)
+        check(winnet.qos_names() == [], "priority rules removed")
         app.store.export_csv(os.path.join(folder, "history.csv"))
         step("CSV export")
     finally:
@@ -162,6 +176,28 @@ if not winnet.autostart_enabled():  # never touch a real installation
             winnet.disable_autostart()
             shutil.rmtree(winnet.install_dir(), ignore_errors=True)
         check(not winnet.autostart_enabled(), "autostart task removed")
+
+# QoS and the registry value of the priority mode, on a real Windows.
+try:
+    winnet.set_qos((("tg smoke game.exe", "priority"),
+                    ("tg o'smoke.exe", "throttle")))
+    names = winnet.qos_names()
+    check("o'smoke.exe" in " ".join(names) and "game.exe" in " ".join(names),
+          f"QoS policies created ({names})")
+    winnet.set_qos((("tg smoke game.exe", "priority"),))
+    check("o'smoke.exe" not in " ".join(winnet.qos_names()),
+          "QoS policies are replaced")
+finally:
+    winnet.set_qos(())
+check(winnet.qos_names() == [], "QoS policies removed")
+
+nla = winnet.get_nla()
+try:
+    winnet.set_nla("1")
+    check(winnet.get_nla() == "1", "packet marking enabled")
+finally:
+    winnet.set_nla(nla)
+check(winnet.get_nla() == nla, "packet marking setting restored")
 
 before = winnet.get_p2p_policy()
 try:

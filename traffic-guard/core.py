@@ -7,7 +7,7 @@ import math
 import os
 import shutil
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
 MAX_LIMIT_MB = 10 ** 9
@@ -55,6 +55,26 @@ BACKGROUND = frozenset(
     if kind in (CLOUD, GAMES, TORRENT, UPDATER))
 
 
+# Priority mode: launchers are only slowed, a game may depend on them.
+CLOSABLE = frozenset(
+    name for name, kind in HINTS.items() if kind in (CLOUD, TORRENT, UPDATER))
+
+
+def priority_targets(rule):
+    """Programs that lose the network while a "hard" priority is active."""
+    if not rule or not rule["hard"]:
+        return []
+    return sorted(CLOSABLE - {rule["name"]})
+
+
+def qos_policies(rule, active):
+    """((program, "priority" or "throttle")) Windows should have right now."""
+    if not rule:
+        return ()
+    slowed = sorted(BACKGROUND - {rule["name"]}) if active else []
+    return ((rule["name"], "priority"), *((n, "throttle") for n in slowed))
+
+
 def human(n):
     for unit in ("Б", "КБ", "МБ", "ГБ"):
         if round(n, 0 if unit == "Б" else 1) < 1024 or unit == "ГБ":
@@ -69,7 +89,7 @@ def today():
 KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "metrics", "mtu", "total_limit", "theme", "p2p_before",
          "month_limit", "pause", "warned", "autostart", "retry", "watch",
-         "speed_tests", "outages")
+         "speed_tests", "outages", "priority", "priority_blocked", "nla_before")
 
 
 def _count(value, high=2 ** 63):
@@ -148,6 +168,7 @@ def clean_state(loaded):
             ("metrics", lambda _, m: m is None or _count(m)),
             ("pause", lambda _, t: _count(t)),
             ("warned", lambda _, d: isinstance(d, str)),
+            ("priority_blocked", lambda _, d: d is True),
             ("mtu", lambda _, m: _count(m))):
         if key in loaded:
             data[key] = section(key, keep)
@@ -160,6 +181,13 @@ def clean_state(loaded):
     if (isinstance(month, dict) and _count(month.get("mb"), MAX_LIMIT_MB)
             and _count(month.get("day"), 31) and month["day"]):
         data["month_limit"] = {"mb": month["mb"], "day": month["day"]}
+    priority = loaded.get("priority")
+    if (isinstance(priority, dict) and isinstance(priority.get("name"), str)
+            and priority["name"] and isinstance(priority.get("hard"), bool)):
+        data["priority"] = {"name": priority["name"], "hard": priority["hard"]}
+    if "nla_before" in loaded and (
+            loaded["nla_before"] is None or isinstance(loaded["nla_before"], str)):
+        data["nla_before"] = loaded["nla_before"]
     for key in ("autostart", "watch"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
@@ -182,7 +210,7 @@ class Store:
         self.data = {"days": {}, "limits": {}, "blocked": {}, "alerted": {}}
         self.damaged_copy = None
         try:
-            with open(path, encoding="utf-8") as f:
+            with open(path, encoding="utf-8-sig") as f:  # Notepad adds a BOM
                 loaded = json.load(f)
             if not isinstance(loaded, dict):
                 raise ValueError("unexpected state layout")
@@ -223,7 +251,11 @@ class Store:
     def names(self, day=None):
         """Apps to list: active today, blocked, or having a limit."""
         return (set(self.usage(day)) | set(self.data["blocked"])
-                | set(self.data["limits"]))
+                | set(self.data["limits"]) | self._priority_name())
+
+    def _priority_name(self):
+        rule = self.data.get("priority")
+        return {rule["name"]} if rule else set()
 
     def limit_reached(self, name, day=None):
         rule = self.data["limits"].get(name)
@@ -388,7 +420,8 @@ class Store:
 
     def prune_paths(self):
         """Forget paths of programs that nothing refers to any more."""
-        used = set(self.data["blocked"]) | set(self.data["limits"])
+        used = (set(self.data["blocked"]) | set(self.data["limits"])
+                | self._priority_name())
         for apps in self.data["days"].values():
             used.update(apps)
         paths = self.data.get("paths", {})
@@ -397,7 +430,8 @@ class Store:
 
     def export_csv(self, path):
         """Write the stored history; the BOM lets Excel detect UTF-8."""
-        with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        with open(path, "w", encoding="utf-8-sig", errors="replace",
+                  newline="") as f:
             writer = csv.writer(f, delimiter=";")
             writer.writerow(["date", "program", "received_bytes", "sent_bytes"])
             for day, apps in sorted(self.data["days"].items()):
@@ -412,7 +446,8 @@ class Store:
             del days[old]
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         with open(self.path + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(self.data, f, ensure_ascii=False)
+            # ASCII output: NTFS allows names that UTF-8 cannot encode.
+            json.dump(self.data, f)
             # On disk before the rename, or a power cut can leave an empty file.
             f.flush()
             os.fsync(f.fileno())

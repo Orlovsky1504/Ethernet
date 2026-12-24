@@ -183,7 +183,14 @@ def long_path(path):
 
 
 def is_blocked(path):
-    return netsh("show", "rule", f"name={rule_name(path)}").returncode == 0
+    """Raises OSError when the firewall cannot be asked at all."""
+    if netsh("show", "rule", f"name={rule_name(path)}").returncode == 0:
+        return True
+    # The same code means "no such rule" and "firewall service not running".
+    if run([system_exe("netsh.exe"), "advfirewall", "show",
+            "currentprofile"]).returncode:
+        raise OSError("Брандмауэр Windows не отвечает")
+    return False
 
 
 def block(path):
@@ -327,3 +334,68 @@ def set_p2p_policy(value):
                 pass
         else:
             winreg.SetValueEx(key, "DODownloadMode", 0, winreg.REG_DWORD, value)
+
+
+# ----- QoS policies -----------------------------------------------------
+# Kept in ActiveStore only: a restart of Windows removes whatever was left.
+QOS_PREFIX = "TrafficGuard_qos_"
+DSCP_PRIORITY = 46             # "expedited forwarding"; Wi-Fi: voice queue
+THROTTLE_BITS = 1_000_000      # upload of one background program
+
+
+def qos_script(policies):
+    """PowerShell that replaces all our policies with the given ones."""
+    script = (
+        "Get-NetQosPolicy -PolicyStore ActiveStore -ErrorAction SilentlyContinue"
+        f" | Where-Object Name -like '{QOS_PREFIX}*' | ForEach-Object {{"
+        "Remove-NetQosPolicy -Name $_.Name -PolicyStore ActiveStore "
+        "-Confirm:$false};")
+    for program, kind in policies:
+        action = (f"-DSCPAction {DSCP_PRIORITY}" if kind == "priority"
+                  else f"-ThrottleRateActionBitsPerSecond {THROTTLE_BITS}")
+        name = QOS_PREFIX + hashlib.sha1(program.lower().encode(
+            "utf-8", "surrogatepass")).hexdigest()[:12]
+        script += (f"New-NetQosPolicy -Name '{name}' -PolicyStore ActiveStore "
+                   f"-AppPathNameMatchCondition {quoted(program)} {action} "
+                   "| Out-Null;")
+    return script
+
+
+def set_qos(policies):
+    powershell(qos_script(policies))
+
+
+def qos_names():
+    out = powershell(
+        "Get-NetQosPolicy -PolicyStore ActiveStore -ErrorAction SilentlyContinue"
+        f" | Where-Object Name -like '{QOS_PREFIX}*' "
+        "| ForEach-Object AppPathNameMatchCondition")
+    return sorted(out.split())
+
+
+NLA_KEY = r"SYSTEM\CurrentControlSet\Services\Tcpip\QoS"
+NLA_VALUE = "Do not use NLA"
+
+
+def get_nla():
+    """Without "1" here Windows marks packets only on domain networks."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, NLA_KEY, 0,
+                            winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            return str(winreg.QueryValueEx(key, NLA_VALUE)[0])
+    except FileNotFoundError:
+        return None
+
+
+def set_nla(value):
+    import winreg
+    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, NLA_KEY, 0,
+                            winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY) as key:
+        if value is None:
+            try:
+                winreg.DeleteValue(key, NLA_VALUE)
+            except FileNotFoundError:
+                pass
+        else:
+            winreg.SetValueEx(key, NLA_VALUE, 0, winreg.REG_SZ, value)

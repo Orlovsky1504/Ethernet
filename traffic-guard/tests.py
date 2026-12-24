@@ -802,5 +802,179 @@ class Version14Tests(unittest.TestCase):
             self.app.month_limit()
         ask.assert_called_once()
 
+class Version15Tests(Version14Tests):
+    """Network priority and the bugs fixed in 1.5.0."""
+
+    # The parent tests run once in their own class.
+    test_failed_limit_block_is_retried_after_a_restart = None
+    test_manual_block_cancels_the_retry = None
+    test_pause_covers_a_new_path = None
+    test_permanent_block_is_left_to_the_user = None
+    test_stopped_monitor_is_restarted_once_a_minute = None
+    test_outage_in_progress_is_saved_when_watching_stops = None
+    test_speed_tests_are_kept = None
+    test_damaged_new_sections_are_cleaned = None
+    test_unused_paths_are_forgotten = None
+    test_removing_the_month_limit_asks_one_question = None
+
+    def setUp(self):
+        super().setUp()
+        self.blocked = set()
+        self.qos = []
+        for name, fake in (
+                ("block", self.blocked.add), ("unblock", self.blocked.discard),
+                ("is_blocked", lambda p: p in self.blocked),
+                ("set_qos", self.qos.append)):
+            patch = mock.patch.object(main.winnet, name, fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.other = {}
+        for name in ("onedrive.exe", "steam.exe", "game.exe"):
+            self.other[name] = os.path.join(self.folder, name)
+            open(self.other[name], "w").close()
+            self.app.paths[name] = [self.other[name]]
+
+    def step(self, speed=100_000):
+        if self.app.qos_thread:
+            self.app.qos_thread.join(5)
+        while not self.app.jobs.empty():
+            self.app.jobs.get()()
+        self.app.speed = {"game.exe": speed}
+        self.app.priority_step()
+        if self.app.qos_thread:
+            self.app.qos_thread.join(5)
+
+    def idle(self):
+        self.app.priority_seen = float("-inf")
+        self.step(0)
+
+    def held(self):
+        return set(self.app.store.data.get("priority_blocked", {}))
+
+    def test_acts_only_while_the_program_uses_the_network(self):
+        self.app.set_priority("game.exe", True)
+        self.assertEqual(self.blocked, set())
+        self.assertEqual(self.qos[-1], (("game.exe", "priority"),))
+        self.step()
+        self.assertEqual(self.held(), {"onedrive.exe"})  # never a launcher
+        self.assertIn(("steam.exe", "throttle"), self.qos[-1])
+        self.idle()
+        self.assertEqual((self.blocked, self.held()), (set(), set()))
+        self.assertEqual(self.qos[-1], (("game.exe", "priority"),))
+
+    def test_soft_mode_blocks_nothing(self):
+        self.app.set_priority("game.exe", False)
+        self.step()
+        self.assertEqual(self.blocked, set())
+        self.assertIn(("onedrive.exe", "throttle"), self.qos[-1])
+
+    def test_removing_the_priority_removes_everything(self):
+        self.app.set_priority("game.exe", True)
+        self.step()
+        self.app.clear_priority()
+        self.step()
+        self.assertEqual((self.blocked, self.qos[-1]), (set(), ()))
+
+    def test_users_own_block_is_never_lifted(self):
+        self.app.block("onedrive.exe")
+        self.app.set_priority("game.exe", True)
+        self.step()
+        self.idle()
+        self.assertIn("onedrive.exe", self.app.store.data["blocked"])
+
+    def test_manual_unblock_wins(self):
+        self.app.set_priority("game.exe", True)
+        self.step()
+        self.app.selected = lambda: "onedrive.exe"
+        self.app.unblock_selected()
+        self.step()
+        self.assertEqual(self.blocked, set())
+
+    def test_limit_takes_over_the_priority_block(self):
+        self.app.set_priority("game.exe", True)
+        self.step()
+        self.app.store.set_limit("onedrive.exe", 1, True)
+        self.app.store.add("onedrive.exe", 2_000_000, 0)
+        self.app.check_limits()
+        self.idle()
+        self.assertIn("onedrive.exe", self.app.store.data["blocked"])
+        self.assertIn("onedrive.exe", self.app.store.data["auto_blocked"])
+
+    def test_pause_takes_over_the_priority_block(self):
+        self.app.set_priority("game.exe", True)
+        self.step()
+        self.app.selected = lambda: "onedrive.exe"
+        self.app.pause_selected(60)
+        self.idle()
+        self.assertIn("onedrive.exe", self.app.store.data["blocked"])
+        self.assertIn("onedrive.exe", self.app.store.data["pause"])
+
+    def test_leftover_of_a_crash_is_released(self):
+        self.app.set_priority("game.exe", True)
+        self.step()
+        self.app.save()
+        again = self.open()
+        self.assertEqual(again.store.data["blocked"], {})
+
+    def test_exit_leaves_nothing_but_keeps_the_choice(self):
+        self.app.set_priority("game.exe", True)
+        self.step()
+        with mock.patch.object(self.app.monitor, "stop"):
+            self.app.close()
+        self.assertEqual((self.blocked, self.qos[-1]), (set(), ()))
+        state = core.Store(self.state)
+        self.assertIsNone(state.damaged_copy)
+        self.assertEqual(state.data["priority"],
+                         {"name": "game.exe", "hard": True})
+
+    def test_qos_failure_is_reported_once_and_retried(self):
+        self.app.alert = mock.Mock()
+        with mock.patch.object(main.winnet, "set_qos",
+                               side_effect=OSError("no module")):
+            self.app.set_priority("game.exe", False)
+            self.step(0)
+            self.app.qos_retry = 0
+            self.step(0)
+            self.step(0)
+        self.assertEqual(self.app.alert.call_count, 1)
+
+    def test_qos_script_quotes_names(self):
+        script = winnet.qos_script((("o'game.exe", "priority"),
+                                    ("b.exe", "throttle")))
+        self.assertIn("'o''game.exe' -DSCPAction 46", script)
+        self.assertIn("'b.exe' -ThrottleRateActionBitsPerSecond 1000000", script)
+
+    def test_unreachable_firewall_is_not_reported_as_unblocked(self):
+        mock.patch.stopall()
+        failed = types.SimpleNamespace(returncode=1)
+        with mock.patch.object(winnet, "netsh", return_value=failed), \
+                mock.patch.object(winnet, "run", return_value=failed), \
+                mock.patch.object(winnet, "system_exe", return_value="netsh"):
+            self.assertRaises(OSError, winnet.unblock, "C:/a.exe")
+
+    def test_state_with_a_bom_is_read(self):
+        with open(self.state, "w", encoding="utf-8-sig") as f:
+            json.dump({"blocked": {"a.exe": ["C:/a.exe"]}}, f)
+        store = core.Store(self.state)
+        self.assertIsNone(store.damaged_copy)
+        self.assertIn("a.exe", store.data["blocked"])
+
+    def test_name_that_utf8_cannot_encode_is_saved(self):
+        store = core.Store(self.state)
+        store.add("a\udc80.exe", 1, 1)
+        store.save()
+        self.assertIn("a\udc80.exe", core.Store(self.state).usage())
+        store.export_csv(os.path.join(self.folder, "h.csv"))
+
+    def test_reused_pid_does_not_inherit_an_old_name(self):
+        self.app.pids = {7: ("old.exe", 0.0, None)}
+        with mock.patch.object(main.winnet, "process_path", return_value=None), \
+                mock.patch("time.monotonic", return_value=1000.0):
+            self.assertNotEqual(self.app.name_of(7), "old.exe")
+        self.app.pids = {7: ("old.exe", 990.0, None)}
+        with mock.patch.object(main.winnet, "process_path", return_value=None), \
+                mock.patch("time.monotonic", return_value=1001.0):
+            self.assertEqual(self.app.name_of(7), "old.exe")
+
 if __name__ == "__main__":
     unittest.main()
