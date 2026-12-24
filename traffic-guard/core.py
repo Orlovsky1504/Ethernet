@@ -3,8 +3,12 @@ import csv
 import datetime
 import json
 import os
+import shutil
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
+MAX_MTU = 1500  # the largest value find_mtu() can measure
+TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
+MAX_LIMIT_MB = 10 ** 9
 
 PROTECTED = {
     "system", "svchost.exe", "lsass.exe", "services.exe", "wininit.exe",
@@ -43,6 +47,68 @@ def today():
     return datetime.date.today().isoformat()
 
 
+KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
+         "metrics", "mtu", "total_limit", "theme", "p2p_before")
+
+
+def _count(value, high=2 ** 63):
+    return type(value) is int and 0 <= value <= high  # bool is not a number
+
+
+def _is_date(value):
+    try:
+        return datetime.date.fromisoformat(value).isoformat() == value
+    except (TypeError, ValueError):
+        return False
+
+
+def _texts(value):
+    if isinstance(value, str):  # a single path written without a list
+        value = [value]
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def clean_state(loaded):
+    """Keep every usable value of a state file and drop the rest."""
+    def section(key, keep):
+        value = loaded.get(key, {})
+        if not isinstance(value, dict):
+            return {}
+        return {k: v for k, v in value.items() if keep(k, v)}
+
+    days = section("days", lambda k, v: _is_date(k) and isinstance(v, dict))
+    data = {
+        "days": {day: {n: c for n, c in apps.items() if isinstance(c, list)
+                       and len(c) == 2 and all(map(_count, c))}
+                 for day, apps in days.items()},
+        "limits": {
+            n: {"mb": r["mb"], "block": r.get("block") is True}
+            for n, r in section("limits", lambda _, r: isinstance(r, dict)).items()
+            if _count(r.get("mb"), MAX_LIMIT_MB) and r["mb"]},
+        "blocked": {n: _texts(p) for n, p in
+                    section("blocked", lambda _, p: _texts(p)).items()},
+        "alerted": section("alerted", lambda _, d: isinstance(d, str)),
+    }
+    for key, keep in (
+            ("paths", lambda _, p: isinstance(p, list)),
+            ("auto_blocked", lambda _, d: _is_date(d)),
+            ("metrics", lambda _, m: m is None or _count(m)),
+            ("mtu", lambda _, m: _count(m))):
+        if key in loaded:
+            data[key] = section(key, keep)
+    if "paths" in data:
+        data["paths"] = {n: _texts(p) for n, p in data["paths"].items()}
+    total = loaded.get("total_limit")
+    if _count(total, MAX_LIMIT_MB) and total:
+        data["total_limit"] = total
+    if loaded.get("theme") in ("dark", "light"):
+        data["theme"] = loaded["theme"]
+    if "p2p_before" in loaded and (
+            loaded["p2p_before"] is None or _count(loaded["p2p_before"])):
+        data["p2p_before"] = loaded["p2p_before"]
+    return data
+
+
 class Store:
     """Daily totals, limits and blocked programs kept in one JSON file."""
 
@@ -53,16 +119,32 @@ class Store:
         try:
             with open(path, encoding="utf-8") as f:
                 loaded = json.load(f)
-            if not isinstance(loaded, dict) or any(
-                    not isinstance(loaded.get(k, {}), dict) for k in self.data):
+            if not isinstance(loaded, dict):
                 raise ValueError("unexpected state layout")
-            self.data.update(loaded)
+            data = clean_state(loaded)
+            # Anything dropped or repaired: keep the original for the user.
+            if any(data.get(k) != v for k, v in loaded.items()
+                   if k in data or k in KNOWN):
+                self.damaged_copy = self._free_copy_name()
+                shutil.copyfile(path, self.damaged_copy)
+            # Sections of a newer version are passed through untouched.
+            self.data = {**loaded, **data}
+            for key in set(KNOWN) - set(data):
+                self.data.pop(key, None)
         except FileNotFoundError:
             pass
-        except ValueError:
+        except (ValueError, RecursionError):
             # Keep the damaged file: it may list programs that are blocked.
-            self.damaged_copy = f"{path}.damaged-{today()}"
+            self.damaged_copy = self._free_copy_name()
             os.replace(path, self.damaged_copy)
+
+    def _free_copy_name(self):
+        stamp = f"{self.path}.damaged-{today()}"
+        name, number = stamp, 1
+        while os.path.exists(name):  # keep earlier copies
+            number += 1
+            name = f"{stamp}-{number}"
+        return name
 
     def add(self, name, sent, received, day=None):
         apps = self.data["days"].setdefault(day or today(), {})
@@ -104,6 +186,43 @@ class Store:
         else:
             self.data["limits"].pop(name, None)
 
+    def totals(self, day=None):
+        """(sent, received) of all programs for one day."""
+        apps = self.usage(day).values()
+        return sum(a[0] for a in apps), sum(a[1] for a in apps)
+
+    def history(self, count=30, day=None):
+        """[(date, sent, received)] for the last calendar days, oldest first."""
+        last = datetime.date.fromisoformat(day or today())
+        dates = [(last - datetime.timedelta(days=i)).isoformat()
+                 for i in range(count - 1, -1, -1)]
+        return [(d, *self.totals(d)) for d in dates]
+
+    def top_apps(self, count=30, limit=10, day=None):
+        """[(name, bytes)] with the most traffic over the last days."""
+        sums = {}
+        for date, _, _ in self.history(count, day):
+            for name, (sent, received) in self.usage(date).items():
+                sums[name] = sums.get(name, 0) + sent + received
+        return sorted(sums.items(), key=lambda item: (-item[1], item[0]))[:limit]
+
+    def set_total_limit(self, mb):
+        self.data["alerted"].pop(TOTAL, None)
+        if mb > 0:
+            self.data["total_limit"] = mb
+        else:
+            self.data.pop("total_limit", None)
+
+    def total_exceeded(self, day=None):
+        """The overall limit in MB if it was newly crossed today, else None."""
+        day = day or today()
+        mb = self.data.get("total_limit")
+        if (not mb or sum(self.totals(day)) < mb * 1024 * 1024
+                or self.data["alerted"].get(TOTAL) == day):
+            return None
+        self.data["alerted"][TOTAL] = day
+        return mb
+
     def export_csv(self, path):
         """Write the stored history; the BOM lets Excel detect UTF-8."""
         with open(path, "w", encoding="utf-8-sig", newline="") as f:
@@ -122,16 +241,26 @@ class Store:
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         with open(self.path + ".tmp", "w", encoding="utf-8") as f:
             json.dump(self.data, f, ensure_ascii=False)
+            # On disk before the rename, or a power cut can leave an empty file.
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(self.path + ".tmp", self.path)
 
 
-def score(times, sent):
-    """Lower is better. times: successful round trips in ms."""
+def score(series, sent):
+    """Lower is better. series: successful round trips in ms, per target.
+
+    Jitter is measured inside each target's series: different servers have
+    different distances, which is not instability. A flat list is one series.
+    """
+    if series and not isinstance(series[0], (list, tuple)):
+        series = [series]
+    times = [t for one in series for t in one]
     if not times:
         return None
     avg = sum(times) / len(times)
-    jitter = (sum(abs(a - b) for a, b in zip(times, times[1:])) /
-              max(len(times) - 1, 1))
+    steps = [abs(a - b) for one in series for a, b in zip(one, one[1:])]
+    jitter = sum(steps) / max(len(steps), 1)
     loss = 100 * (sent - len(times)) / sent
     return {"avg": avg, "jitter": jitter, "loss": loss,
             "score": avg + 2 * jitter + 20 * loss}

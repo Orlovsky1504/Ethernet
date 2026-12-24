@@ -66,6 +66,14 @@ with tempfile.TemporaryDirectory() as folder:
             root.update()
             time.sleep(0.05)
         check(app.monitor.alive(), "monitor runs inside the window")
+        errors = []
+        root.report_callback_exception = lambda *e: errors.append(e[1])
+        for page in ("history", "route", "traffic"):
+            app.show_page(page)
+            root.update()
+        app.toggle_theme()
+        root.update()
+        check(not errors, f"all pages and both themes ({errors})")
         app.store.export_csv(os.path.join(folder, "history.csv"))
         step("CSV export")
     finally:
