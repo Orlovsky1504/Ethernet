@@ -370,7 +370,7 @@ def qos_names():
         "Get-NetQosPolicy -PolicyStore ActiveStore -ErrorAction SilentlyContinue"
         f" | Where-Object Name -like '{QOS_PREFIX}*' "
         "| ForEach-Object AppPathNameMatchCondition")
-    return sorted(out.split())
+    return sorted(out.splitlines())  # names may contain spaces
 
 
 NLA_KEY = r"SYSTEM\CurrentControlSet\Services\Tcpip\QoS"

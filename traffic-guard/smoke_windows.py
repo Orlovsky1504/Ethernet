@@ -150,9 +150,8 @@ with tempfile.TemporaryDirectory() as folder:
         root.update()
         app.refresh()
         root.update()
-        check(app.priority_active() and name in " ".join(
-            winnet.qos_names()).lower() or "smoke test.exe" in " ".join(
-            winnet.qos_names()), f"priority rules in Windows ({winnet.qos_names()})")
+        check(app.priority_active() and name in winnet.qos_names(),
+              f"priority rules in Windows ({winnet.qos_names()})")
         check("steam.exe" in winnet.qos_names(), "background upload is limited")
         app.clear_priority()
         app.qos_thread.join(90)
@@ -182,10 +181,10 @@ try:
     winnet.set_qos((("tg smoke game.exe", "priority"),
                     ("tg o'smoke.exe", "throttle")))
     names = winnet.qos_names()
-    check("o'smoke.exe" in " ".join(names) and "game.exe" in " ".join(names),
+    check(names == ["tg o'smoke.exe", "tg smoke game.exe"],
           f"QoS policies created ({names})")
     winnet.set_qos((("tg smoke game.exe", "priority"),))
-    check("o'smoke.exe" not in " ".join(winnet.qos_names()),
+    check(winnet.qos_names() == ["tg smoke game.exe"],
           "QoS policies are replaced")
 finally:
     winnet.set_qos(())
