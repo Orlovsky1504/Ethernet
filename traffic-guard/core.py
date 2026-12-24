@@ -7,7 +7,7 @@ import math
 import os
 import shutil
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
 MAX_LIMIT_MB = 10 ** 9
@@ -89,7 +89,8 @@ def today():
 KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "metrics", "mtu", "total_limit", "theme", "p2p_before",
          "month_limit", "pause", "warned", "autostart", "retry", "watch",
-         "speed_tests", "outages", "priority", "priority_blocked", "nla_before")
+         "speed_tests", "outages", "priority", "priority_blocked", "nla_before",
+         "auto_limit", "auto_held", "auto_rules", "do_before")
 
 
 def _count(value, high=2 ** 63):
@@ -169,6 +170,8 @@ def clean_state(loaded):
             ("pause", lambda _, t: _count(t)),
             ("warned", lambda _, d: isinstance(d, str)),
             ("priority_blocked", lambda _, d: d is True),
+            ("auto_held", lambda _, d: d is True),
+            ("auto_rules", lambda _, m: m in ("bg", "keep")),
             ("mtu", lambda _, m: _count(m))):
         if key in loaded:
             data[key] = section(key, keep)
@@ -188,7 +191,7 @@ def clean_state(loaded):
     if "nla_before" in loaded and (
             loaded["nla_before"] is None or isinstance(loaded["nla_before"], str)):
         data["nla_before"] = loaded["nla_before"]
-    for key in ("autostart", "watch"):
+    for key in ("autostart", "watch", "auto_limit"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
     for key, keep in (("speed_tests", _speed_test), ("outages", _outage)):
@@ -196,9 +199,9 @@ def clean_state(loaded):
             data[key] = [item for item in loaded[key] if keep(item)]
     if loaded.get("theme") in ("dark", "light"):
         data["theme"] = loaded["theme"]
-    if "p2p_before" in loaded and (
-            loaded["p2p_before"] is None or _count(loaded["p2p_before"])):
-        data["p2p_before"] = loaded["p2p_before"]
+    for key in ("p2p_before", "do_before"):
+        if key in loaded and (loaded[key] is None or _count(loaded[key])):
+            data[key] = loaded[key]
     return data
 
 
@@ -421,7 +424,7 @@ class Store:
     def prune_paths(self):
         """Forget paths of programs that nothing refers to any more."""
         used = (set(self.data["blocked"]) | set(self.data["limits"])
-                | self._priority_name())
+                | set(self.data.get("auto_rules", {})) | self._priority_name())
         for apps in self.data["days"].values():
             used.update(apps)
         paths = self.data.get("paths", {})

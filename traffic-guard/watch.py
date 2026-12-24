@@ -48,6 +48,8 @@ class Outages:
 
     def close(self, now):
         """End the series; ("up", start, end) if it was an outage."""
+        if self.last is not None and now - self.last > GAP:
+            now = self.last  # the PC slept: that time is not an outage
         result = ("up", self.since, now) if self.down else None
         self.failures, self.since = 0, None
         return result

@@ -73,7 +73,10 @@ class Priority:
                 held.pop(name, None)
             if error:
                 self.priority_retry[name] = now + RETRY
-        self.sync_qos(core.qos_policies(rule, active))
+        self.sync_qos(self.wanted_qos(rule, active))
+
+    def wanted_qos(self, rule, active):
+        return core.qos_policies(rule, active)
 
     def sync_qos(self, wanted):
         """PowerShell takes seconds, so it runs beside the window."""
@@ -106,7 +109,7 @@ class Priority:
 
     def set_priority(self, name, hard):
         data = self.store.data
-        if name in data.get("priority_blocked", {}):
+        if self.held(name):
             self.unblock(name)
         data["priority"] = {"name": name, "hard": hard}
         self.priority_seen, self.qos_retry = float("-inf"), 0.0
@@ -133,8 +136,7 @@ class Priority:
             return
         data = self.store.data
         if (name in core.PROTECTED or not self.known_paths(name)
-                or (name in data["blocked"]
-                    and name not in data.get("priority_blocked", {}))):
+                or (name in data["blocked"] and not self.held(name))):
             messagebox.showinfo(
                 "Приоритет", "Выберите обычную программу, которая уже выходила "
                 "в сеть и не заблокирована.")
@@ -142,7 +144,8 @@ class Priority:
         hard = messagebox.askyesnocancel(
             "Приоритет сети", f"Отдать приоритет: {name}\n\n"
             "Пока программа использует сеть, фоновым облакам, торрентам, "
-            "лаунчерам и службам обновления ограничивается отдача до 1 Мбит/с.\n\n"
+            "лаунчерам и службам обновления ограничивается отдача (не выше "
+            "1 Мбит/с, на узком канале меньше).\n\n"
             "Ещё и временно закрыть сеть облакам, торрентам и службам "
             "обновления? Только это освобождает скорость загрузки.\n\n"
             "«Да» — закрывать, «Нет» — только ограничить отдачу.")

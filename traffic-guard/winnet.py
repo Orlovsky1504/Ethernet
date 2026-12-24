@@ -171,7 +171,9 @@ def set_mtu(index, mtu):
 
 
 def rule_name(path):
-    return "TrafficGuard_" + hashlib.sha1(path.lower().encode()).hexdigest()[:12]
+    # NTFS allows names that strict UTF-8 cannot encode.
+    data = path.lower().encode("utf-8", "surrogatepass")
+    return "TrafficGuard_" + hashlib.sha1(data).hexdigest()[:12]
 
 
 def long_path(path):
@@ -312,28 +314,77 @@ def disable_autostart():
 DO_KEY = r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization"
 
 
-def get_p2p_policy():
+def _get_do(name):
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, DO_KEY, 0,
                             winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
-            return winreg.QueryValueEx(key, "DODownloadMode")[0]
+            return winreg.QueryValueEx(key, name)[0]
     except FileNotFoundError:
         return None
 
 
-def set_p2p_policy(value):
-    """0 disables sharing Windows updates with other PCs; None removes."""
+def _set_do(name, value):
     import winreg
     with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, DO_KEY, 0,
                             winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY) as key:
         if value is None:
             try:
-                winreg.DeleteValue(key, "DODownloadMode")
+                winreg.DeleteValue(key, name)
             except FileNotFoundError:
                 pass
         else:
-            winreg.SetValueEx(key, "DODownloadMode", 0, winreg.REG_DWORD, value)
+            winreg.SetValueEx(key, name, 0, winreg.REG_DWORD, value)
+
+
+def get_p2p_policy():
+    return _get_do("DODownloadMode")
+
+
+def set_p2p_policy(value):
+    """0 disables sharing Windows updates with other PCs; None removes."""
+    _set_do("DODownloadMode", value)
+
+
+UPDATE_LIMIT = "DOMaxBackgroundDownloadBandwidth"  # KB/s
+
+
+def get_update_limit():
+    return _get_do(UPDATE_LIMIT)
+
+
+def set_update_limit(kb):
+    """Cap background downloads of Windows Update and Store; None removes."""
+    _set_do(UPDATE_LIMIT, kb)
+
+
+def foreground_name():
+    """Lower case exe name of the program in the front window, or None."""
+    user = system_dll("user32")
+    user.GetForegroundWindow.restype = C.c_void_p
+    user.GetWindowThreadProcessId.argtypes = [C.c_void_p,
+                                              C.POINTER(C.c_uint32)]
+    window = user.GetForegroundWindow()
+    if not window:
+        return None
+    pid = C.c_uint32()
+    user.GetWindowThreadProcessId(window, C.byref(pid))
+    path = process_path(pid.value)
+    return os.path.basename(path).lower() if path else None
+
+
+class LastInput(C.Structure):
+    _fields_ = [("size", C.c_uint32), ("tick", C.c_uint32)]
+
+
+def idle_seconds():
+    """Seconds since the last key press or mouse move."""
+    info = LastInput(C.sizeof(LastInput), 0)
+    if not system_dll("user32").GetLastInputInfo(C.byref(info)):
+        raise OSError("GetLastInputInfo failed")
+    kernel = system_dll("kernel32")
+    kernel.GetTickCount.restype = C.c_uint32
+    return ((kernel.GetTickCount() - info.tick) & 0xFFFFFFFF) / 1000
 
 
 # ----- QoS policies -----------------------------------------------------
@@ -352,7 +403,8 @@ def qos_script(policies):
         "-Confirm:$false};")
     for program, kind in policies:
         action = (f"-DSCPAction {DSCP_PRIORITY}" if kind == "priority"
-                  else f"-ThrottleRateActionBitsPerSecond {THROTTLE_BITS}")
+                  else "-ThrottleRateActionBitsPerSecond "
+                  f"{THROTTLE_BITS if kind == 'throttle' else int(kind)}")
         name = QOS_PREFIX + hashlib.sha1(program.lower().encode(
             "utf-8", "surrogatepass")).hexdigest()[:12]
         script += (f"New-NetQosPolicy -Name '{name}' -PolicyStore ActiveStore "
