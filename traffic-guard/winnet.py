@@ -207,6 +207,40 @@ def unblock(path):
         raise OSError("Не удалось удалить правило брандмауэра")
 
 
+def open_page(url):
+    """Open a web page without giving the browser our administrator rights."""
+    system32 = os.path.normpath(system_exe())
+    explorer = os.path.join(os.path.dirname(system32), "explorer.exe")
+    subprocess.Popen([explorer, url])
+
+
+FIREWALL_PROFILES = (("DomainProfile", "домен"),
+                     ("StandardProfile", "частные сети"),
+                     ("PublicProfile", "общедоступные сети"))
+FIREWALL_KEYS = (  # group policy wins over the local setting
+    r"SOFTWARE\Policies\Microsoft\WindowsFirewall",
+    r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy")
+
+
+def firewall_off():
+    """Names of the profiles in which Windows Firewall is switched off."""
+    import winreg
+
+    def enabled(profile):
+        for root in FIREWALL_KEYS:
+            try:
+                with winreg.OpenKey(
+                        winreg.HKEY_LOCAL_MACHINE, f"{root}\\{profile}", 0,
+                        winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+                    return winreg.QueryValueEx(key, "EnableFirewall")[0]
+            except OSError:
+                pass
+        return 1  # unknown is not reported
+
+    return [title for profile, title in FIREWALL_PROFILES
+            if not enabled(profile)]
+
+
 TASK = "TrafficGuard"
 
 

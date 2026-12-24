@@ -3,15 +3,19 @@ import calendar
 import csv
 import datetime
 import json
+import math
 import os
 import shutil
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
 MAX_LIMIT_MB = 10 ** 9
 MONTH = "*month*"  # key of the monthly limit in "alerted" and "warned"
 KEEP_DAYS = 62  # a billing month is never longer than what is stored
+KEEP_SPEED_TESTS = 20
+KEEP_OUTAGES = 200
+FORECAST_DAYS = 3  # fewer days of data say too little about the rest
 WARN_SHARE = 0.8
 
 PROTECTED = {
@@ -64,7 +68,8 @@ def today():
 
 KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "metrics", "mtu", "total_limit", "theme", "p2p_before",
-         "month_limit", "pause", "warned", "autostart")
+         "month_limit", "pause", "warned", "autostart", "retry", "watch",
+         "speed_tests", "outages")
 
 
 def _count(value, high=2 ** 63):
@@ -82,6 +87,19 @@ def _texts(value):
     if isinstance(value, str):  # a single path written without a list
         value = [value]
     return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _speed_test(item):
+    """[unix time, Mbit/s, server]"""
+    return (isinstance(item, list) and len(item) == 3 and _count(item[0], 2 ** 33)
+            and type(item[1]) in (int, float) and 0 <= item[1] < 10 ** 7
+            and isinstance(item[2], str))
+
+
+def _outage(item):
+    """[unix time of the loss, unix time of the return]"""
+    return (isinstance(item, list) and len(item) == 2
+            and all(_count(t, 2 ** 33) for t in item) and item[0] <= item[1])
 
 
 def period_start(start_day, day=None):
@@ -126,6 +144,7 @@ def clean_state(loaded):
     for key, keep in (
             ("paths", lambda _, p: isinstance(p, list)),
             ("auto_blocked", lambda _, d: _is_date(d)),
+            ("retry", lambda _, d: _is_date(d)),
             ("metrics", lambda _, m: m is None or _count(m)),
             ("pause", lambda _, t: _count(t)),
             ("warned", lambda _, d: isinstance(d, str)),
@@ -141,8 +160,12 @@ def clean_state(loaded):
     if (isinstance(month, dict) and _count(month.get("mb"), MAX_LIMIT_MB)
             and _count(month.get("day"), 31) and month["day"]):
         data["month_limit"] = {"mb": month["mb"], "day": month["day"]}
-    if isinstance(loaded.get("autostart"), bool):
-        data["autostart"] = loaded["autostart"]
+    for key in ("autostart", "watch"):
+        if isinstance(loaded.get(key), bool):
+            data[key] = loaded[key]
+    for key, keep in (("speed_tests", _speed_test), ("outages", _outage)):
+        if isinstance(loaded.get(key), list):
+            data[key] = [item for item in loaded[key] if keep(item)]
     if loaded.get("theme") in ("dark", "light"):
         data["theme"] = loaded["theme"]
     if "p2p_before" in loaded and (
@@ -317,6 +340,60 @@ class Store:
                 if used < limit:
                     result.append((key, mb))
         return result
+
+    def forecast(self, day=None):
+        """Expected use of the billing month at the pace seen so far.
+
+        {"total": bytes at the end of the period, "runs_out": date on which
+        the monthly limit will be reached or None}, or None if there is not
+        enough data yet.
+        """
+        day = day or today()
+        rule = self.month()
+        start = period_start(rule["day"], day)
+        seen = [d for d in self.data["days"] if start <= d <= day]
+        if not seen:
+            return None
+        now = datetime.date.fromisoformat(day)
+        # From the first day with data: days before the installation would
+        # make the pace look slower than it is.
+        days = (now - datetime.date.fromisoformat(min(seen))).days + 1
+        if days < FORECAST_DAYS:
+            return None
+        used = self.month_used(day)
+        pace = used / days
+        # No period is longer than 31 days, so 32 days on is in the next one.
+        following = period_start(
+            rule["day"],
+            (datetime.date.fromisoformat(start)
+             + datetime.timedelta(days=32)).isoformat())
+        left = (datetime.date.fromisoformat(following) - now).days - 1
+        total = int(used + pace * left)
+        runs_out = None
+        limit = rule["mb"] * 1024 * 1024
+        if limit and pace and used < limit <= total:
+            wait = math.ceil((limit - used) / pace)
+            runs_out = (now + datetime.timedelta(days=wait)).isoformat()
+        return {"total": total, "runs_out": runs_out}
+
+    def add_speed_test(self, when, mbit, server):
+        tests = self.data.setdefault("speed_tests", [])
+        tests.append([int(when), round(mbit, 1), server])
+        del tests[:-KEEP_SPEED_TESTS]
+
+    def add_outage(self, start, end):
+        outages = self.data.setdefault("outages", [])
+        outages.append([int(start), int(max(start, end))])
+        del outages[:-KEEP_OUTAGES]
+
+    def prune_paths(self):
+        """Forget paths of programs that nothing refers to any more."""
+        used = set(self.data["blocked"]) | set(self.data["limits"])
+        for apps in self.data["days"].values():
+            used.update(apps)
+        paths = self.data.get("paths", {})
+        for name in set(paths) - used:
+            del paths[name]
 
     def export_csv(self, path):
         """Write the stored history; the BOM lets Excel detect UTF-8."""

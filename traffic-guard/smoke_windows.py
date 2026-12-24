@@ -33,6 +33,12 @@ def check(condition, text):
 
 
 check(os.path.exists(winnet.system_exe("netsh.exe")), "system tools are found")
+check(os.path.exists(os.path.join(os.path.dirname(os.path.normpath(
+    winnet.system_exe())), "explorer.exe")), "explorer is found")
+netsh_state = winnet.run([winnet.system_exe("netsh.exe"), "advfirewall", "show",
+                          "allprofiles", "state"]).stdout.decode("ascii", "replace")
+check(len(winnet.firewall_off()) == netsh_state.split().count("OFF"),
+      f"firewall state matches netsh ({winnet.firewall_off()})")
 check(winnet.process_path(os.getpid()), "process path")
 
 found = winnet.adapters()
@@ -81,6 +87,14 @@ with tempfile.TemporaryDirectory() as folder:
             root.update()
             time.sleep(0.05)
         check(app.monitor.alive(), "monitor runs inside the window")
+        app.monitor._stop_session()  # as another tool could do
+        end = time.monotonic() + 10
+        while app.monitor.alive() and time.monotonic() < end:
+            time.sleep(0.05)
+        check(not app.monitor.alive(), "monitor stopped from outside")
+        app.monitor_tried = float("-inf")
+        app.check_monitor()
+        check(app.monitor.alive(), "monitor restarts by itself")
         errors = []
         root.report_callback_exception = lambda *e: errors.append(e[1])
         for page in ("history", "route", "traffic"):
@@ -119,9 +133,15 @@ with tempfile.TemporaryDirectory() as folder:
         app.selected = lambda: name
         app.pause_selected(60)
         check(winnet.is_blocked(program), "pause blocks")
+        moved = os.path.join(folder, "tg smoke moved.exe")
+        shutil.copy(program, moved)
+        app.paths[name].append(moved)
+        app.cover_new_paths()
+        check(winnet.is_blocked(moved), "pause also covers a new path")
         app.store.data["pause"][name] = 0
         app.check_pauses()
-        check(not winnet.is_blocked(program), "pause ends by itself")
+        check(not winnet.is_blocked(program) and not winnet.is_blocked(moved),
+              "pause ends by itself")
         check(not errors, f"no errors in the window ({errors})")
         app.store.export_csv(os.path.join(folder, "history.csv"))
         step("CSV export")
