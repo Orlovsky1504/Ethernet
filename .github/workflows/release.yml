@@ -1,0 +1,33 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: TrafficGuard
+          path: out
+      - name: Package and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -q "^VERSION = \"$version\"$" traffic-guard/core.py
+          (cd traffic-guard && zip -q "../out/TrafficGuard-$version-source.zip" *.py *.bat README.md)
+          (cd out && sha256sum TrafficGuard.exe *.zip > SHA256SUMS.txt)
+          awk -v v="## [$version]" 'index($0, v)==1 {on=1; next} /^## \[/ {on=0} on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" out/* --title "TrafficGuard $version" --notes-file notes.md --verify-tag
