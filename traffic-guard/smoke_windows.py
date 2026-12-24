@@ -13,7 +13,9 @@ import urllib.request
 
 import core
 import main
+import speed
 import winnet
+import wlan
 from etw import TrafficMonitor
 
 
@@ -34,6 +36,16 @@ found = winnet.adapters()
 check(found, "adapter with a gateway")
 check(found[0]["name"] in winnet.interfaces(), "interface list")
 check(winnet.ping(found[0]["ip"], found[0]["ip"]) is not None, "ICMP ping")
+
+cards = winnet.links()
+check(found[0]["index"] in cards and cards[found[0]["index"]]["rx"] > 0,
+      "link speed of the adapter")
+check(isinstance(wlan.wifi(), dict), "WLAN API (the runner has no Wi-Fi)")
+try:  # outside servers: report, but do not fail the build because of them
+    result = speed.measure(seconds=4, warmup=1)
+    step(f"speed test {result['mbit']:.0f} Mbit/s, {result['server']}")
+except OSError:
+    print("warning: no speed test server answered", flush=True)
 
 monitor = TrafficMonitor()
 monitor.start()
@@ -80,6 +92,25 @@ with tempfile.TemporaryDirectory() as folder:
         app.hide_mini()
         root.update()
         check(app.mini is None and root.state() == "normal", "main window is back")
+
+        root.iconify()
+        root.update()
+        app.alert("test", "warning while minimized")
+        root.update()
+        check(root.state() == "iconic" and app.notice.winfo_viewable(),
+              "warning is visible while the window is minimized")
+        app.notice.destroy()
+        root.deiconify()
+        root.update()
+
+        app.check_link()
+        end = time.monotonic() + 90
+        while app.busy and time.monotonic() < end:
+            root.update()
+            time.sleep(0.05)
+        check(any("пинг роутера" in line or "не отвечает" in line
+                  for line in app.log_lines),
+              f"router report ({app.log_lines})")
 
         name = "tg smoke test.exe"
         app.selected = lambda: name

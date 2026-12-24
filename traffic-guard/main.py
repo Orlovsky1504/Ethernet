@@ -11,13 +11,17 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import core
+import speed
 import winnet
+import wlan
 from etw import TrafficMonitor
 from theme import Theme
-from widgets import Card, DaysChart, MiniWindow, SpeedChart, TopChart
+from widgets import (Card, DaysChart, MiniWindow, Notice, SpeedChart,
+                     TopChart)
 
 TARGETS = ("1.1.1.1", "8.8.8.8", "77.88.8.8")
 PAUSES = ((15, "15 минут"), (60, "1 час"), (180, "3 часа"))
+FREE_MINUTES = 60
 DATA = os.path.join(os.environ.get("APPDATA", "."), "TrafficGuard", "state.json")
 
 
@@ -28,7 +32,7 @@ class App:
         self.retry_unblock = 0.0
         self.retry_pause = {}    # name -> when to try to lift a pause again
         self.retry_block = {}    # name -> when to try a failed limit block again
-        self.mini = self.menu = None
+        self.mini = self.menu = self.notice = None
         self.pids = {}           # pid -> (name, time of lookup)
         self.paths = self.store.data.setdefault("paths", {})  # name -> exe paths
         self.speed = {}
@@ -71,7 +75,8 @@ class App:
     def build(self):
         """(Re)create all widgets; also used to switch the theme."""
         for child in self.root.winfo_children():
-            child.destroy()
+            if child is not self.notice:  # an unread warning stays
+                child.destroy()
         self.mini = self.menu = None
         self.theme = Theme(self.root, self.store.data.get("theme", "dark"))
         px = self.theme.px
@@ -157,10 +162,13 @@ class App:
         bar = ttk.Frame(frame)
         bar.pack(fill="x", pady=(0, px(8)))
         ttk.Label(bar, text="Поиск", style="Muted.TLabel").pack(side="left")
-        ttk.Entry(bar, textvariable=self.search, width=28).pack(
+        ttk.Entry(bar, textvariable=self.search, width=14).pack(
             side="left", padx=px(8))
-        ttk.Button(bar, text="Разблокировать всё",
-                   command=self.unblock_all).pack(side="right")
+        for text, command in (("Разблокировать всё", self.unblock_all),
+                              ("Снять все паузы", self.lift_pauses),
+                              ("Освободить канал", self.free_channel)):
+            ttk.Button(bar, text=text, command=command).pack(
+                side="right", padx=(px(8), 0))
 
         # Packed before the table so a small window never hides the buttons.
         actions = ttk.Frame(frame)
@@ -266,18 +274,26 @@ class App:
             known.append(path)
             del known[:-5]
 
+    def collect(self):
+        """Record what the monitor counted since the last call.
+
+        Returns ({name: bytes}, received, sent).
+        """
+        current, down, up = {}, 0, 0
+        for pid, (sent, received) in self.monitor.drain().items():
+            name = self.name_of(pid)
+            self.store.add(name, sent, received)
+            current[name] = current.get(name, 0) + sent + received
+            down += received
+            up += sent
+        return current, down, up
+
     def tick(self):
         try:
             now = time.monotonic()
             elapsed = max(now - self.last, 0.1)
             self.last = now
-            current, down, up = {}, 0, 0
-            for pid, (sent, received) in self.monitor.drain().items():
-                name = self.name_of(pid)
-                self.store.add(name, sent, received)
-                current[name] = current.get(name, 0) + sent + received
-                down += received
-                up += sent
+            current, down, up = self.collect()
             self.speed = {k: v / elapsed for k, v in current.items()}
             self.samples.append((down / elapsed, up / elapsed))
             self.check_limits()
@@ -467,15 +483,59 @@ class App:
         name = self.selected()
         if not name or name in self.store.data["blocked"]:
             return
+        error = self.start_pause(name, minutes)
+        self.refresh()
+        if error:
+            messagebox.showerror("Не удалось заблокировать", error)
+
+    def start_pause(self, name, minutes):
+        """Returns an error text or None."""
         pause = self.store.data.setdefault("pause", {})
         pause[name] = int(time.time()) + minutes * 60  # saved with the path
         error = self.block(name)
         if name not in self.store.data["blocked"]:
             pause.pop(name, None)
             self.save()
+        return error
+
+    def background_apps(self):
+        """Known background programs that still have access to the network."""
+        return sorted(n for n in core.BACKGROUND
+                      if n not in self.store.data["blocked"]
+                      and self.known_paths(n))
+
+    def free_channel(self):
+        names = self.background_apps()
+        if not names:
+            messagebox.showinfo(
+                "Освободить канал", "Известных фоновых программ, которым ещё "
+                "открыта сеть, не замечено.")
+            return
+        listed = "\n".join(f"{n} — {core.HINTS[n]}" for n in names)
+        if not messagebox.askyesno(
+                "Освободить канал", "Закрыть этим программам сеть на 1 час?"
+                f"\n\n{listed}"):
+            return
+        errors = []
+        for name in names:
+            if name not in self.store.data["blocked"]:
+                error = self.start_pause(name, FREE_MINUTES)
+                if error:
+                    errors.append(f"{name}: {error}")
         self.refresh()
-        if error:
-            messagebox.showerror("Не удалось заблокировать", error)
+        if errors:
+            messagebox.showerror("Не всё приостановлено", "\n".join(errors))
+
+    def lift_pauses(self):
+        """End every pause; permanent and limit blocks stay."""
+        names = sorted(self.store.data.get("pause", {}))
+        if not names:
+            messagebox.showinfo("TrafficGuard", "Программ на паузе нет.")
+            return
+        errors = [f"{n}: {e}" for n in names if (e := self.unblock(n))]
+        self.refresh()
+        if errors:
+            messagebox.showerror("Не все паузы сняты", "\n".join(errors))
 
     def check_pauses(self):
         now = time.time()
@@ -743,8 +803,12 @@ class App:
             if time.monotonic() < when:
                 continue
             rule = self.store.data["limits"].get(name)
-            if (not rule or not rule["block"] or name in self.store.data["blocked"]
-                    or not self.store.limit_reached(name)):
+            holds = (rule and rule["block"] and self.store.limit_reached(name))
+            if holds and self.store.data.get("pause", {}).pop(name, None):
+                # Paused in the meantime: the end of it must not open access.
+                self.store.data.setdefault("auto_blocked", {})[name] = core.today()
+                self.save()
+            if not holds or name in self.store.data["blocked"]:
                 del self.retry_block[name]
                 continue
             auto = self.store.data.setdefault("auto_blocked", {})
@@ -758,9 +822,9 @@ class App:
 
     def alert(self, title, text):
         self.root.bell()
-        # A hidden window cannot own a visible dialog.
-        self.root.after(50, lambda: messagebox.showwarning(
-            title, text, parent=self.mini or self.root))
+        if not (self.notice and self.notice.winfo_exists()):
+            self.notice = Notice(self.root, self.theme)
+        self.notice.add(title, text)
 
     def check_total(self):
         mb = self.store.total_exceeded()
@@ -809,10 +873,17 @@ class App:
             "и может сделать лучшее основным. MTU подбирает размер пакета без "
             "фрагментации. Маршруты у провайдера программа изменить не может. "
             "При включённом VPN сначала отключите его.")).pack(anchor="w")
-        bar = ttk.Frame(frame)
-        bar.pack(fill="x", pady=px(12))
+        tools = ttk.Frame(frame)
+        tools.pack(fill="x", pady=(px(12), 0))
         for text, style, command in (
-                ("Проверить и выбрать лучший", "Accent.TButton", self.check_routes),
+                ("Тест скорости", "Accent.TButton", self.speed_test),
+                ("Связь с роутером", "TButton", self.check_link)):
+            ttk.Button(tools, text=text, style=style, command=command).pack(
+                side="left", padx=(0, px(8)))
+        bar = ttk.Frame(frame)
+        bar.pack(fill="x", pady=(px(8), px(12)))
+        for text, style, command in (
+                ("Проверить и выбрать лучший", "TButton", self.check_routes),
                 ("Подобрать MTU", "TButton", self.check_mtu),
                 ("Вернуть настройки", "TButton", self.restore)):
             ttk.Button(bar, text=text, style=style, command=command).pack(
@@ -865,6 +936,57 @@ class App:
                 self.jobs.put(lambda: finish(failed or self.say, message))
 
         threading.Thread(target=runner, daemon=True).start()
+
+    def speed_test(self):
+        if self.busy:
+            self.say("Подождите, идёт предыдущая операция…")
+            return
+        if not messagebox.askyesno(
+                "Тест скорости", f"Скачивание в {speed.THREADS} потоков около "
+                f"{speed.SECONDS} секунд.\nТрафик расходуется по-настоящему: "
+                "при 100 Мбит/с это около 125 МБ, на быстром канале — до "
+                f"{core.human(speed.MAX_BYTES)}.\nЗапустить?"):
+            return
+        self.say("Измеряю скорость загрузки…")
+        self.background(speed.measure, self.speed_done)
+
+    def speed_done(self, result):
+        self.say(f"Скорость загрузки: {result['mbit']:.1f} Мбит/с "
+                 f"({result['mbit'] / 8:.1f} МБ/с), сервер {result['server']}, "
+                 f"израсходовано {core.human(result['bytes'])}.")
+
+    def check_link(self):
+        if self.busy:
+            self.say("Подождите, идёт предыдущая операция…")
+            return
+        self.say("Проверяю связь с роутером…")
+
+        def work():
+            found = winnet.adapters()
+            cards = winnet.links()
+            denied = False
+            try:
+                wireless = wlan.wifi()
+            except PermissionError:
+                wireless, denied = {}, True
+            report = []
+            for a in found:
+                card = cards.get(a["index"], {})
+                times = [winnet.ping(a["ip"], a["gateway"]) for _ in range(10)]
+                report += core.link_report(
+                    a, card, wireless.get(card.get("guid")), times)
+            if denied:
+                report.append(
+                    "Сведения о Wi-Fi закрыты Windows. Включите: Параметры → "
+                    "Конфиденциальность и защита → Расположение, в том числе "
+                    "доступ для классических приложений.")
+            return report
+
+        self.background(work, self.link_done)
+
+    def link_done(self, report):
+        for line in report or ["Подключений с роутером не найдено."]:
+            self.say(line)
 
     def check_routes(self):
         self.say("Измеряю (около минуты в худшем случае)…")
@@ -1008,11 +1130,14 @@ class App:
                     messagebox.showerror("Не удалось разблокировать", error)
         if self.after_id:
             self.root.after_cancel(self.after_id)
-        self.save()
         try:
-            self.monitor.stop()
+            self.monitor.stop()  # also delivers what is still buffered
         finally:
-            self.root.destroy()
+            try:
+                self.collect()  # the traffic since the last tick
+                self.save()
+            finally:
+                self.root.destroy()
 
 
 def main():

@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
 MAX_LIMIT_MB = 10 ** 9
@@ -19,25 +19,36 @@ PROTECTED = {
     "winlogon.exe", "csrss.exe", "smss.exe", "explorer.exe",
 }
 
+CLOUD = "Облачная синхронизация"
+GAMES = "Игры: обновления в фоне"
+TORRENT = "Торрент: раздаёт другим"
+UPDATER = "Служба обновления"
+
 HINTS = {
-    "onedrive.exe": "Облачная синхронизация",
-    "dropbox.exe": "Облачная синхронизация",
-    "googledrivefs.exe": "Облачная синхронизация",
-    "yandexdisk2.exe": "Облачная синхронизация",
-    "steam.exe": "Игры: обновления в фоне",
-    "epicgameslauncher.exe": "Игры: обновления в фоне",
-    "battle.net.exe": "Игры: обновления в фоне",
-    "qbittorrent.exe": "Торрент: раздаёт другим",
-    "utorrent.exe": "Торрент: раздаёт другим",
-    "googleupdate.exe": "Служба обновления",
-    "updater.exe": "Служба обновления",
-    "microsoftedgeupdate.exe": "Служба обновления",
-    "adobearm.exe": "Служба обновления",
+    **dict.fromkeys((
+        "onedrive.exe", "dropbox.exe", "googledrivefs.exe", "yandexdisk2.exe",
+        "megasync.exe", "iclouddrive.exe", "icloudservices.exe"), CLOUD),
+    **dict.fromkeys((
+        "steam.exe", "epicgameslauncher.exe", "battle.net.exe",
+        "eadesktop.exe", "eabackgroundservice.exe", "upc.exe",
+        "galaxyclient.exe", "riotclientservices.exe", "gamecenter.exe",
+        "lgc.exe", "wgc.exe"), GAMES),
+    **dict.fromkeys((
+        "qbittorrent.exe", "utorrent.exe", "bittorrent.exe",
+        "transmission-qt.exe", "deluge.exe", "mediaget.exe"), TORRENT),
+    **dict.fromkeys((
+        "googleupdate.exe", "updater.exe", "microsoftedgeupdate.exe",
+        "adobearm.exe", "onedrivestandaloneupdater.exe"), UPDATER),
     "ccxprocess.exe": "Фоновый процесс Adobe",
     "phoneexperiencehost.exe": "Связь с телефоном",
     "widgets.exe": "Виджеты Windows",
     "svchost.exe": "Службы Windows (обновления и др.)",
 }
+
+# "Free the channel" pauses these and nothing else.
+BACKGROUND = frozenset(
+    name for name, kind in HINTS.items()
+    if kind in (CLOUD, GAMES, TORRENT, UPDATER))
 
 
 def human(n):
@@ -377,3 +388,38 @@ def find_mtu(fits, low=1200, high=1472):
         else:
             high = middle - 1
     return low + 28
+
+
+def link_report(adapter, card, wifi, pings):
+    """Lines about one connection to a router.
+
+    wifi: details from wlan.wifi() or None; pings: ms or None per attempt.
+    """
+    def mbit(bits):
+        return f"{bits / 1_000_000:.0f} Мбит/с" if bits else "неизвестно"
+
+    name = adapter["name"]
+    lines = [f"{name} ({card['card']})" if card.get("card") else name]
+    rx = card.get("rx") or (wifi or {}).get("rx")
+    tx = card.get("tx") or (wifi or {}).get("tx")
+    lines.append(f"  скорость соединения: приём {mbit(rx)}, передача {mbit(tx)}")
+    if wifi:
+        parts = [f"сеть «{wifi['ssid']}»", wifi["standard"], wifi["band"],
+                 wifi["channel"] and f"канал {wifi['channel']}"]
+        lines.append("  " + ", ".join(p for p in parts if p))
+        signal = f"  сигнал {wifi['quality']}%"
+        if wifi["rssi"] is not None:
+            signal += f" ({wifi['rssi']} дБм)"
+        if wifi["security"]:
+            signal += f", защита: {wifi['security']}"
+        lines.append(signal)
+        if wifi["quality"] < 50:
+            lines.append("  Сигнал слабый: подойдите ближе к роутеру.")
+    times = [t for t in pings if t is not None]
+    if times:
+        lost = 100 * (len(pings) - len(times)) / len(pings)
+        lines.append(f"  пинг роутера {adapter['gateway']}: "
+                     f"{sum(times) / len(times):.0f} мс, потери {lost:.0f}%")
+    else:
+        lines.append(f"  роутер {adapter['gateway']} не отвечает на ping")
+    return lines
