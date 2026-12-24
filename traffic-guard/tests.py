@@ -15,6 +15,7 @@ import types
 import unittest
 from unittest import mock
 
+import auto
 import core
 import etw
 import main
@@ -975,6 +976,176 @@ class Version15Tests(Version14Tests):
         with mock.patch.object(main.winnet, "process_path", return_value=None), \
                 mock.patch("time.monotonic", return_value=1001.0):
             self.assertEqual(self.app.name_of(7), "old.exe")
+
+
+class AutoLimitTests(Version15Tests):
+    """Automatic sharing of the channel."""
+
+    # The priority tests run once in their own class.
+    for _name in [n for n in vars(Version15Tests) if n.startswith("test_")]:
+        locals()[_name] = None
+    del _name
+
+    def setUp(self):
+        super().setUp()
+        self.limit_value = None
+        self.front = None
+        for name, fake in (
+                ("get_update_limit", lambda: self.limit_value),
+                ("set_update_limit", lambda v: setattr(self, "limit_value", v)),
+                ("foreground_name", lambda: self.front),
+                ("idle_seconds", lambda: 0.0)):
+            patch = mock.patch.object(main.winnet, name, fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch.object(main.AutoLimit, "start_latency")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def run_step(self, **down):
+        self.app.flows = {f"{n}.exe": (0, v) for n, v in down.items()}
+        self.app.auto_step(1.0)
+
+    def held(self):
+        return set(self.app.store.data.get("auto_held", {}))
+
+    def test_heavy_background_download_is_paused_then_released(self):
+        self.app.set_auto(True)
+        self.run_step(onedrive=5_000_000)
+        self.assertEqual(self.held(), {"onedrive.exe"})
+        self.assertIn(self.other["onedrive.exe"], self.blocked)
+        self.app.auto_until["onedrive.exe"] = 0
+        self.run_step()
+        self.assertEqual(self.held(), set())
+        self.assertEqual(self.blocked, set())
+
+    def test_light_traffic_and_other_programs_are_left_alone(self):
+        self.app.set_auto(True)
+        for _ in range(20):
+            self.run_step(onedrive=2_000, game=900_000)
+        self.assertEqual(self.blocked, set())
+
+    def test_program_in_front_is_not_touched_and_is_released(self):
+        self.app.set_auto(True)
+        self.front = "onedrive.exe"
+        self.run_step(onedrive=5_000_000)
+        self.assertEqual(self.blocked, set())
+        self.front = None
+        self.run_step(onedrive=5_000_000)
+        self.assertTrue(self.blocked)
+        self.front = "onedrive.exe"
+        self.run_step()
+        self.assertEqual(self.blocked, set())
+
+    def test_user_marks(self):
+        self.app.set_auto(True)
+        self.app.mark_auto("onedrive.exe", "keep")
+        self.app.mark_auto("game.exe", "bg")
+        self.run_step(onedrive=5_000_000, game=5_000_000)
+        self.assertEqual(self.held(), {"game.exe"})
+
+    def test_switching_off_releases_everything(self):
+        self.limit_value = 77
+        self.app.set_auto(True)
+        self.run_step(onedrive=5_000_000)
+        self.assertNotEqual(self.limit_value, 77)
+        self.app.set_auto(False)
+        self.assertEqual(self.blocked, set())
+        self.assertEqual(self.limit_value, 77)
+        self.assertNotIn("do_before", self.app.store.data)
+
+    def test_block_left_by_a_crash_is_lifted(self):
+        self.app.set_auto(True)
+        self.run_step(onedrive=5_000_000)
+        self.app.save()
+        again = self.open()
+        again.auto_step(1.0)
+        self.assertEqual(again.store.data["blocked"], {})
+        self.assertIsNone(core.Store(self.state).damaged_copy)
+
+    def test_manual_unblock_wins(self):
+        self.app.set_auto(True)
+        self.run_step(onedrive=5_000_000)
+        self.app.selected = lambda: "onedrive.exe"
+        self.app.unblock_selected()
+        self.run_step(onedrive=5_000_000)
+        self.assertEqual(self.blocked, set())
+
+    def test_manual_block_takes_over(self):
+        self.app.set_auto(True)
+        self.run_step(onedrive=5_000_000)
+        self.app.selected = lambda: "onedrive.exe"
+        with mock.patch.object(main.messagebox, "askyesno", return_value=True):
+            self.app.block_selected()
+        self.app.set_auto(False)
+        self.assertIn(self.other["onedrive.exe"], self.blocked)
+
+    def test_upload_limit_follows_the_channel(self):
+        self.app.set_auto(True)
+        self.app.budget.measured(250_000)  # 2 Mbit/s
+        self.app.auto_rate_at = float("-inf")
+        self.run_step(onedrive=1_000)
+        wanted = self.app.wanted_qos(None, False)
+        self.assertEqual(wanted, (("onedrive.exe", 64_000),))
+        self.assertIn("-ThrottleRateActionBitsPerSecond 64000",
+                      winnet.qos_script(wanted))
+
+    def test_priority_limit_is_smaller_on_a_narrow_channel(self):
+        rule = {"name": "game.exe", "hard": False}
+        self.app.store.add_speed_test(time.time(), 8, "x")
+        kinds = dict(self.app.wanted_qos(rule, True))
+        self.assertEqual(kinds["game.exe"], "priority")
+        self.assertEqual(kinds["onedrive.exe"], 128_000)
+
+    def test_free_channel_spares_the_priority_program(self):
+        self.app.store.data["priority"] = {"name": "onedrive.exe", "hard": False}
+        self.assertNotIn("onedrive.exe", self.app.background_apps())
+
+    def test_unblock_all_cancels_pending_retries(self):
+        self.app.store.data["blocked"] = {"steam.exe": [self.other["steam.exe"]]}
+        self.app.queue_retry("a.exe")
+        with mock.patch.object(main.messagebox, "askyesno", return_value=True):
+            self.app.unblock_all()
+        self.assertEqual(self.app.retry_block, {})
+
+
+class ChannelTests(unittest.TestCase):
+    def test_background_gets_little_on_a_mobile_link(self):
+        budget = auto.Budget(1_000_000)
+        self.assertEqual(budget.limits(True)[0], 100_000)
+        self.assertEqual(budget.limits(False)[0], 500_000)
+
+    def test_growing_delay_cuts_the_share_and_recovers(self):
+        budget = auto.Budget(1_000_000)
+        for second in range(5):
+            budget.delay(50, second)
+        for second in range(20, 24):
+            budget.delay(900, second)
+        self.assertTrue(budget.congested())
+        self.assertEqual(budget.factor, 0.5)
+        for second in range(30, 60):
+            budget.delay(50, second)
+        self.assertEqual(budget.factor, 1.0)
+
+    def test_estimate_grows_with_real_traffic(self):
+        budget = auto.Budget(100_000)
+        for _ in range(3):
+            budget.traffic(3_000_000, 10)
+        self.assertEqual(budget.down, 3_000_000)
+
+    def test_rate_steps(self):
+        self.assertEqual(auto.rate_step(1), 64_000)
+        self.assertEqual(auto.rate_step(900_000), 512_000)
+
+    def test_surrogate_in_a_path_does_not_break_rules(self):
+        self.assertTrue(winnet.rule_name("C:\\a\udcff.exe").startswith("TrafficGuard_"))
+
+    def test_sleep_is_not_counted_as_an_outage(self):
+        outages = watch.Outages()
+        outages.feed(False, 100)
+        outages.feed(False, 105)
+        self.assertEqual(outages.close(10_000), ("up", 100, 105))
+
 
 if __name__ == "__main__":
     unittest.main()

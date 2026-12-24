@@ -156,6 +156,36 @@ with tempfile.TemporaryDirectory() as folder:
         app.clear_priority()
         app.qos_thread.join(90)
         check(winnet.qos_names() == [], "priority rules removed")
+
+        # Automatic sharing of the channel on the real firewall and QoS.
+        check(winnet.idle_seconds() >= 0, "idle time")
+        front = winnet.foreground_name()
+        step(f"front window: {front}")
+        limit_before = winnet.get_update_limit()
+        app.user_state = lambda: (None, 0.0)
+        app.mark_auto(name, "bg")
+        app.set_auto(True)
+        app.budget.measured(1_000_000)
+        app.updates_at = float("-inf")
+        app.flows = {name: (1_000, 8_000_000)}
+        app.auto_step(1.0)
+        check(winnet.is_blocked(program), "auto mode pauses a heavy download")
+        kb = winnet.get_update_limit()
+        check(kb and kb > 0, f"Windows Update is limited to {kb} KB/s")
+        if app.qos_thread:  # an earlier change may still be running
+            app.qos_thread.join(90)
+        app.priority_step()
+        app.qos_thread.join(90)
+        root.update()
+        check(name in winnet.qos_names(), "auto upload limit in Windows")
+        app.set_auto(False)
+        app.qos_thread.join(90)
+        root.update()
+        check(not winnet.is_blocked(program), "auto mode releases the program")
+        check(winnet.get_update_limit() == limit_before,
+              "Windows Update limit restored")
+        check(winnet.qos_names() == [], "auto upload limit removed")
+        check(not errors, f"no errors in the window ({errors})")
         app.store.export_csv(os.path.join(folder, "history.csv"))
         step("CSV export")
     finally:

@@ -16,6 +16,7 @@ import update
 import watch
 import winnet
 import wlan
+from auto import AutoLimit
 from etw import TrafficMonitor
 from priority import Priority
 from theme import Theme
@@ -36,7 +37,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Priority):
+class App(AutoLimit, Priority):
     def __init__(self, root, data_path=DATA):
         self.root = root
         self.store = core.Store(data_path)
@@ -65,6 +66,7 @@ class App(Priority):
         self.last = self.saved = time.monotonic()
         self.monitor = TrafficMonitor()
         self.init_priority()
+        self.init_auto()
 
         self.samples = collections.deque(maxlen=SpeedChart.POINTS)
         self.log_lines = []
@@ -219,6 +221,7 @@ class App(Priority):
         holder = self.table_holder = ttk.Frame(frame, style="Card.TFrame")
         holder.pack(fill="both", expand=True)
         self.build_priority_bar(frame)
+        self.build_auto_bar(frame)
         self.actions.append(self.priority_button)
         self.columns = (("app", "Программа", 190), ("speed", "Сейчас", 90),
                         ("down", "Скачано", 85), ("up", "Отдано", 85),
@@ -317,10 +320,13 @@ class App(Priority):
         Returns ({name: bytes}, received, sent).
         """
         current, down, up = {}, 0, 0
+        self.flows = {}
         for pid, (sent, received) in self.monitor.drain().items():
             name = self.name_of(pid)
             self.store.add(name, sent, received)
             current[name] = current.get(name, 0) + sent + received
+            flow = self.flows.get(name, (0, 0))
+            self.flows[name] = (flow[0] + sent, flow[1] + received)
             down += received
             up += sent
         return current, down, up
@@ -338,6 +344,7 @@ class App(Priority):
             self.check_limits()
             self.check_pauses()
             self.cover_new_paths()
+            self.auto_step(elapsed)
             self.priority_step()
             self.check_total()
             self.refresh()
@@ -382,6 +389,7 @@ class App(Priority):
         the old path would no longer stop them.
         """
         held = {*self.store.data.get("priority_blocked", {}),
+                *self.store.data.get("auto_held", {}),
                 *self.store.data.get("pause", {}),
                 *self.store.data.get("auto_blocked", {})}
         for name in held:
@@ -419,6 +427,9 @@ class App(Priority):
                 note = f"Пауза: ещё {left} мин"
             if name in self.store.data.get("priority_blocked", {}):
                 note, tag = "Приглушена ради приоритета", "warn"
+            if name in self.store.data.get("auto_held", {}):
+                left = max(int(self.auto_until.get(name, 0) - time.monotonic()), 0)
+                note, tag = f"Авто: пауза {left} с", "warn"
             if self.new_paths(name):
                 note, tag = "Блокировка неполная: появился новый путь", "warn"
         elif self.store.limit_reached(name):
@@ -471,6 +482,7 @@ class App(Priority):
             self.empty.place(relx=0.5, rely=0.55, anchor="center")
         self.update_actions()
         self.update_priority_bar()
+        self.update_auto_bar()
         self.refresh_cards()
 
     def refresh_cards(self):
@@ -530,7 +542,7 @@ class App(Priority):
         name = choice[0] if choice else None
         blocked = name in self.store.data["blocked"]
         paused = name in self.store.data.get("pause", {})
-        held = name in self.store.data.get("priority_blocked", {})
+        held = self.held(name)
         free = bool(name) and name not in core.PROTECTED
         known = bool(name and self.known_paths(name))
         first = self.is_priority(name)
@@ -568,6 +580,14 @@ class App(Priority):
             command=self.toggle_priority,
             state="disabled" if not first and self.actions[5].instate(["disabled"])
             else "normal")
+        if item not in core.PROTECTED:
+            mark = self.store.data.get("auto_rules", {}).get(item)
+            for value, label in (("bg", "Авто: считать фоновой"),
+                                 ("keep", "Авто: не трогать"),
+                                 (None, "Авто: по умолчанию")):
+                menu.add_command(
+                    label=("✓ " if mark == value else "    ") + label,
+                    command=lambda v=value: self.mark_auto(item, v))
         menu.add_command(label="Копировать пути", command=self.copy_paths,
                          state="normal" if self.known_paths(item) else "disabled")
         self.popup(menu, event.x_root, event.y_root)
@@ -600,8 +620,8 @@ class App(Priority):
     def pause_selected(self, minutes):
         """Block now and unblock by itself. Never shortens a permanent block."""
         name = self.selected()
-        if not name or (name in self.store.data["blocked"] and name
-                        not in self.store.data.get("priority_blocked", {})):
+        if not name or (name in self.store.data["blocked"]
+                        and not self.held(name)):
             return
         error = self.start_pause(name, minutes)
         self.refresh()
@@ -611,8 +631,8 @@ class App(Priority):
     def start_pause(self, name, minutes):
         """Returns an error text or None."""
         pause = self.store.data.setdefault("pause", {})
-        # A pause takes over from the priority mode: it ends on its own time.
-        self.store.data.get("priority_blocked", {}).pop(name, None)
+        # A pause takes over from the automatic modes: it has its own end.
+        self.drop_held(name)
         pause[name] = int(time.time()) + minutes * 60  # saved with the path
         error = self.block(name)
         if name not in self.store.data["blocked"]:
@@ -623,8 +643,8 @@ class App(Priority):
     def background_apps(self):
         """Known background programs that still have access to the network."""
         return sorted(n for n in core.BACKGROUND
-                      if (n not in self.store.data["blocked"]
-                          or n in self.store.data.get("priority_blocked", {}))
+                      if (n not in self.store.data["blocked"] or self.held(n))
+                      and not self.is_priority(n)
                       and self.known_paths(n))
 
     def free_channel(self):
@@ -641,8 +661,7 @@ class App(Priority):
             return
         errors = []
         for name in names:
-            if (name not in self.store.data["blocked"]
-                    or name in self.store.data.get("priority_blocked", {})):
+            if name not in self.store.data["blocked"] or self.held(name):
                 error = self.start_pause(name, FREE_MINUTES)
                 if error:
                     errors.append(f"{name}: {error}")
@@ -800,6 +819,9 @@ class App(Priority):
                 "Разблокировать всё", "Вернуть доступ в сеть?\n\n" + "\n".join(names)):
             return
         self.priority_skipped.update(self.store.data.get("priority_blocked", {}))
+        self.auto_skip(names)
+        for name in list(self.retry_block):  # or it would be blocked again
+            self.drop_retry(name)
         errors = [f"{n}: {e}" for n in names if (e := self.unblock(n))]
         self.refresh()
         if errors:
@@ -868,6 +890,7 @@ class App(Priority):
             self.store.data.get("auto_blocked", {}).pop(name, None)
             self.store.data.get("pause", {}).pop(name, None)
             self.store.data.get("priority_blocked", {}).pop(name, None)
+            self.store.data.get("auto_held", {}).pop(name, None)
         self.save()
         return error_text
 
@@ -879,7 +902,7 @@ class App(Priority):
         if messagebox.askyesno("Блокировка", f"Закрыть доступ в сеть для {name}?\n\n{paths}"):
             self.store.data.get("auto_blocked", {}).pop(name, None)
             self.store.data.get("pause", {}).pop(name, None)  # now permanent
-            self.store.data.get("priority_blocked", {}).pop(name, None)
+            self.drop_held(name)
             error = self.block(name)
             if name in self.store.data["blocked"]:
                 self.drop_retry(name)
@@ -892,6 +915,7 @@ class App(Priority):
         if name:
             if name in self.store.data.get("priority_blocked", {}):
                 self.priority_skipped.add(name)  # the user's choice wins
+            self.auto_skip([name])
             error = self.unblock(name)
             self.refresh()
             if error:
@@ -945,8 +969,7 @@ class App(Priority):
             # pause: its end must not open a program that is over the limit.
             paused = (rule["block"]
                       and self.store.data.get("pause", {}).pop(name, None))
-            held = (rule["block"] and self.store.data.get(
-                "priority_blocked", {}).pop(name, None))
+            held = rule["block"] and self.drop_held(name)
             if rule["block"] and (name not in blocked or name in auto
                                   or paused or held):
                 auto[name] = core.today()  # saved together with the path
@@ -973,8 +996,7 @@ class App(Priority):
             rule = self.store.data["limits"].get(name)
             holds = (rule and rule["block"] and self.store.limit_reached(name))
             paused = holds and self.store.data.get("pause", {}).pop(name, None)
-            held = holds and self.store.data.get(
-                "priority_blocked", {}).pop(name, None)
+            held = holds and self.drop_held(name)
             if paused or held:
                 # Paused in the meantime: the end of it must not open access.
                 self.store.data.setdefault("auto_blocked", {})[name] = core.today()
@@ -1133,6 +1155,7 @@ class App(Priority):
     def speed_done(self, result):
         earlier = [t[1] for t in self.store.data.get("speed_tests", [])]
         self.store.add_speed_test(time.time(), result["mbit"], result["server"])
+        self.budget.measured(result["mbit"] * 125_000)
         self.save()
         self.say(f"Скорость загрузки: {result['mbit']:.1f} Мбит/с "
                  f"({result['mbit'] / 8:.1f} МБ/с), сервер {result['server']}, "
@@ -1402,6 +1425,7 @@ class App(Priority):
         if self.after_id:
             self.root.after_cancel(self.after_id)
         try:
+            self.end_auto()
             self.end_priority()
             self.monitor.stop()  # also delivers what is still buffered
         finally:
