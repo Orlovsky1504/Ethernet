@@ -1,16 +1,23 @@
 import ctypes as C
 import datetime
+import http.server
 import json
 import os
 import struct
+import subprocess
 import tempfile
+import threading
+import time
+import types
 import unittest
 from unittest import mock
 
 import core
 import etw
 import main
+import speed
 import winnet
+import wlan
 
 
 class Tests(unittest.TestCase):
@@ -269,6 +276,7 @@ class AppTests(unittest.TestCase):
         self.app.refresh = mock.Mock()
         self.app.selected = lambda: "a.exe"
         self.app.root = mock.Mock()
+        self.app.alert = mock.Mock()
         self.program = os.path.join(folder.name, "a.exe")
         open(self.program, "w").close()
         self.app.paths["a.exe"] = [self.program]
@@ -389,6 +397,193 @@ class AppTests(unittest.TestCase):
                 mock.patch.object(main.winnet, "set_p2p_policy", change):
             self.app.p2p()
         self.assertNotIn("p2p_before", self.app.store.data)
+
+    def add_program(self, name):
+        path = os.path.join(os.path.dirname(self.program), name)
+        open(path, "w").close()
+        self.app.paths[name] = [path]
+        return path
+
+    def test_free_channel_pauses_only_known_background_programs(self):
+        steam = self.add_program("steam.exe")
+        self.add_program("chrome.exe")
+        self.add_program("dropbox.exe")
+        self.app.store.data["blocked"]["dropbox.exe"] = ["x"]  # by hand
+        with mock.patch.object(main.messagebox, "askyesno", return_value=True), \
+                mock.patch.object(main.winnet, "block") as block:
+            self.app.free_channel()
+        block.assert_called_once_with(steam)
+        self.assertEqual(list(self.app.store.data["pause"]), ["steam.exe"])
+        self.assertAlmostEqual(self.app.store.data["pause"]["steam.exe"],
+                               time.time() + 3600, delta=5)
+
+    def test_free_channel_can_be_cancelled(self):
+        self.add_program("steam.exe")
+        with mock.patch.object(main.messagebox, "askyesno", return_value=False), \
+                mock.patch.object(main.winnet, "block") as block:
+            self.app.free_channel()
+        block.assert_not_called()
+
+    def test_lift_pauses_keeps_other_blocks(self):
+        self.pause()
+        self.app.store.data["blocked"]["b.exe"] = ["b"]
+        with mock.patch.object(main.winnet, "unblock"):
+            self.app.lift_pauses()
+        self.assertEqual(self.app.store.data["pause"], {})
+        self.assertEqual(self.app.store.data["blocked"], {"b.exe": ["b"]})
+
+    def test_pause_during_a_block_retry_does_not_open_access(self):
+        self.app.store.set_limit("a.exe", 1, True)
+        self.app.store.add("a.exe", 2_000_000, 0)
+        self.app.store.data["alerted"]["a.exe"] = core.today()
+        self.app.retry_block["a.exe"] = 0
+        self.pause()
+        self.app.check_limits()
+        self.assertEqual(self.app.store.data["pause"], {})
+        self.assertEqual(self.app.store.data["auto_blocked"], {"a.exe": core.today()})
+        self.assertIn("a.exe", self.app.store.data["blocked"])
+
+    def test_last_second_is_saved_on_exit(self):
+        counted = {}
+        monitor = self.app.monitor = mock.Mock()
+        # ETW hands over its buffers while the session is being stopped.
+        monitor.stop.side_effect = lambda: counted.update({1: [10, 20]})
+        monitor.drain.side_effect = lambda: dict(counted)
+        self.app.after_id = None
+        with mock.patch.object(main.winnet, "process_path",
+                               return_value="/x/b.exe"):
+            self.app.close()
+        self.assertEqual(self.saved_state()["days"][core.today()]["b.exe"], [10, 20])
+        self.app.root.destroy.assert_called_once()
+
+
+class NewToolsTests(unittest.TestCase):
+    def test_timeout_is_an_ordinary_error(self):
+        with mock.patch("subprocess.run",
+                        side_effect=subprocess.TimeoutExpired("x", 60)):
+            self.assertRaises(OSError, winnet.run, ["x"])
+
+    def test_wlan_structure_sizes(self):
+        for kind, size in ((wlan.Connection, 604), (wlan.Interface, 532),
+                           (wlan.BssEntry, 360)):
+            self.assertEqual(C.sizeof(kind), size, kind.__name__)
+        self.assertEqual(wlan.InterfaceList.first.offset, 8)
+        self.assertEqual(wlan.BssList.first.offset, 8)
+
+    def test_wifi_details(self):
+        connection = wlan.Connection()
+        a = connection.association
+        a.ssid.length, a.phy, a.quality = 4, 10, 40
+        a.ssid.raw[:4] = b"Home"
+        a.rx_kbit = a.tx_kbit = 866_700
+        connection.security.enabled, connection.security.auth = 1, 7
+        info = wlan.describe(connection, 36, -70, 5_180_000)
+        self.assertEqual((info["ssid"], info["band"], info["security"]),
+                         ("Home", "5 ГГц", "WPA2"))
+        text = "\n".join(core.link_report(
+            {"name": "Wi-Fi", "gateway": "192.168.0.1"}, {}, info, [2, None]))
+        for part in ("867 Мбит/с", "сеть «Home», Wi-Fi 6", "канал 36",
+                     "-70 дБм", "Сигнал слабый", "2 мс, потери 50%"):
+            self.assertIn(part, text)
+
+    def test_band(self):
+        self.assertEqual(wlan.band(2_437_000), "2,4 ГГц")
+        self.assertEqual(wlan.band(6_115_000), "6 ГГц")
+        self.assertIsNone(wlan.band(None, 5))  # 2.4 and 6 GHz both have it
+
+    def fake_wlanapi(self, status=0):
+        guid = bytes(range(16))
+        connection = wlan.Connection()
+        a = connection.association
+        a.ssid.length, a.phy, a.quality = 1, 8, 90
+        a.ssid.raw[0] = ord("N")
+        a.bssid[:] = [1, 2, 3, 4, 5, 6]
+        interfaces = C.create_string_buffer(8 + C.sizeof(wlan.Interface))
+        C.c_uint32.from_buffer(interfaces).value = 1
+        item = wlan.Interface.from_buffer(interfaces, 8)
+        item.guid[:], item.state = guid, wlan.CONNECTED
+        networks = C.create_string_buffer(8 + 2 * C.sizeof(wlan.BssEntry))
+        C.c_uint32.from_buffer(networks, 4).value = 2
+        other = wlan.BssEntry.from_buffer(networks, 8)
+        other.frequency_khz = 2_412_000
+        ours = wlan.BssEntry.from_buffer(networks, 8 + C.sizeof(wlan.BssEntry))
+        ours.bssid[:], ours.frequency_khz = list(a.bssid), 6_115_000
+        answers = {wlan.CURRENT_CONNECTION: bytes(connection),
+                   wlan.CHANNEL_NUMBER: bytes(C.c_uint32(33)),
+                   wlan.RSSI: bytes(C.c_int32(-48))}
+        keep = []
+
+        def give(target, buffer):
+            keep.append(buffer)
+            target._obj.value = C.addressof(buffer)
+            return 0
+
+        def query(handle, guid, opcode, reserved, size, data, kind):
+            if status:
+                return status
+            size._obj.value = len(answers[opcode])
+            return give(data, C.create_string_buffer(answers[opcode],
+                                                     len(answers[opcode])))
+
+        functions = {
+            "WlanOpenHandle": lambda *args: 0,
+            "WlanCloseHandle": lambda *args: 0,
+            "WlanFreeMemory": lambda *args: None,
+            "WlanEnumInterfaces": lambda h, r, data: give(data, interfaces),
+            "WlanQueryInterface": query,
+            "WlanGetNetworkBssList": lambda *args: give(args[-1], networks)}
+        return mock.patch.object(
+            wlan.C, "WinDLL", create=True,
+            return_value=types.SimpleNamespace(**functions))
+
+    def test_wifi_reads_the_windows_answers(self):
+        with self.fake_wlanapi():
+            found = wlan.wifi()
+        info = found["03020100-0504-0706-0809-0a0b0c0d0e0f"]
+        self.assertEqual(
+            (info["ssid"], info["band"], info["channel"], info["rssi"]),
+            ("N", "6 ГГц", 33, -48))
+
+    def test_wifi_without_location_access(self):
+        with self.fake_wlanapi(wlan.ACCESS_DENIED):
+            self.assertRaises(PermissionError, wlan.wifi)
+
+    def serve(self, body, status=200):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}/file"
+
+    def test_speed_falls_back_to_the_next_server(self):
+        bad, good = self.serve(b"no", 403), self.serve(bytes(1024 * 1024))
+        with mock.patch.dict(os.environ, {"no_proxy": "*"}):
+            result = speed.measure((("bad", bad), ("good", good)),
+                                   seconds=1.5, warmup=0.3)
+            self.assertEqual(result["server"], "good")
+            self.assertGreater(result["mbit"], 0)
+            self.assertRaises(OSError, speed.measure, (("bad", bad),),
+                              seconds=1, warmup=0.3)
+
+    def test_speed_respects_the_traffic_cap(self):
+        url = self.serve(bytes(1024 * 1024))
+        with mock.patch.dict(os.environ, {"no_proxy": "*"}):
+            result = speed.measure((("s", url),), seconds=5,
+                                   max_bytes=4 * 1024 * 1024)
+        self.assertLess(result["bytes"], 6 * 1024 * 1024)
 
 
 if __name__ == "__main__":

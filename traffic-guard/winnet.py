@@ -28,8 +28,12 @@ def system_exe(*parts):
 
 
 def run(args):
-    return subprocess.run(args, capture_output=True, creationflags=NO_WINDOW,
-                          timeout=60)
+    try:
+        return subprocess.run(args, capture_output=True,
+                              creationflags=NO_WINDOW, timeout=60)
+    except subprocess.TimeoutExpired:
+        # An ordinary OSError, so that no caller can overlook a timeout.
+        raise OSError("Windows не ответила на команду за 60 секунд") from None
 
 
 def netsh(*args):
@@ -125,6 +129,20 @@ def interfaces():
         "ConvertTo-Json -Compress -InputObject $r")
     return {i["InterfaceAlias"]: i["InterfaceIndex"]
             for i in json.loads(out or "[]")}
+
+
+def links():
+    """{interface index: details of the network card}."""
+    out = powershell(
+        "$r=@(Get-NetAdapter | Select-Object ifIndex,InterfaceDescription,"
+        "InterfaceGuid,TransmitLinkSpeed,ReceiveLinkSpeed);"
+        "ConvertTo-Json -Compress -InputObject $r")
+    return {a["ifIndex"]: {
+        "card": a.get("InterfaceDescription") or "",
+        "guid": (a.get("InterfaceGuid") or "").strip("{}").lower(),
+        "tx": a.get("TransmitLinkSpeed") or 0,
+        "rx": a.get("ReceiveLinkSpeed") or 0}
+        for a in json.loads(out or "[]") if a}
 
 
 def dark_title_bar(window_id, dark):

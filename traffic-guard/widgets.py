@@ -153,3 +153,40 @@ class MiniWindow(tk.Toplevel):
                 f"↓ {core.human(down)}/с", f"↑ {core.human(up)}/с",
                 f"За сегодня: {core.human(total)}")):
             label.config(text=text)
+
+
+class Notice(tk.Toplevel):
+    """Warnings in a window of their own.
+
+    A message box belongs to the main window and stays unseen while that one is
+    minimized; this window does not depend on it and never blocks the program.
+    """
+
+    def __init__(self, root, theme):
+        super().__init__(root, background=theme.c["card"])
+        self.theme = theme
+        self.title("TrafficGuard")
+        self.resizable(False, False)
+        self.attributes("-topmost", True)
+        px = theme.px
+        box = ttk.Frame(self, style="Card.TFrame", padding=px(16))
+        box.pack(fill="both", expand=True)
+        self.messages = ttk.Frame(box, style="Card.TFrame")
+        self.messages.pack(fill="x")
+        ttk.Button(box, text="Понятно", command=self.destroy).pack(
+            anchor="e", pady=(px(12), 0))
+        self.bind("<Escape>", lambda _: self.destroy())
+
+    def add(self, title, text):
+        px = self.theme.px
+        old = self.messages.winfo_children()
+        for widget in old[:max(len(old) - 9, 0)]:  # keep the window on screen
+            widget.destroy()
+        item = ttk.Frame(self.messages, style="Card.TFrame")
+        item.pack(fill="x", pady=(0, px(8)))
+        ttk.Label(item, text=title, style="Card.TLabel",
+                  foreground=self.theme.c["warn"],
+                  font=self.theme.font(11, True)).pack(anchor="w")
+        ttk.Label(item, text=text, style="Card.TLabel",
+                  wraplength=px(420), justify="left").pack(anchor="w")
+        self.lift()
