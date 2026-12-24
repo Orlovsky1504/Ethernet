@@ -56,7 +56,8 @@ class App:
             messagebox.showerror("Мониторинг не запущен", str(error))
         if self.store.damaged_copy:
             messagebox.showwarning(
-                "Файл данных повреждён", "Статистика начата заново. Копия старого "
+                "Файл данных повреждён", "Часть данных прочитать не удалось, "
+                "верные значения сохранены. Копия старого "
                 f"файла: {self.store.damaged_copy}\nПроверьте правила TrafficGuard_* "
                 "в брандмауэре Windows.")
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -225,22 +226,31 @@ class App:
         cached = self.pids.get(pid)
         now = time.monotonic()
         if cached and now - cached[1] < 10:  # PIDs are reused by Windows
+            self.used(cached[0], cached[2])
             return cached[0]
         path = winnet.process_path(pid)
         if path:
             name = os.path.basename(path).lower()
-            known = self.paths.setdefault(name, [])
-            if path not in known:
-                known.append(path)
-                del known[:-5]
+            self.used(name, path)
         elif pid == 4:
             name = "system"
         else:
             name = cached[0] if cached else "неизвестные (завершённые)"
-        self.pids[pid] = (name, now)
+        self.pids[pid] = (name, now, path)
         if len(self.pids) > 4096:  # forget processes that are long gone
             self.pids = {k: v for k, v in self.pids.items() if now - v[1] < 60}
         return name
+
+    def used(self, name, path):
+        """Keep the paths of a program ordered: the last used one is last."""
+        if not path:
+            return
+        known = self.paths.setdefault(name, [])
+        if not known or known[-1] != path:
+            if path in known:
+                known.remove(path)
+            known.append(path)
+            del known[:-5]
 
     def tick(self):
         try:
@@ -413,7 +423,8 @@ class App:
     def total_limit(self):
         mb = simpledialog.askinteger(
             "Общий лимит", "Предупредить, когда за день будет израсходовано, МБ\n"
-            "(0 — убрать):", minvalue=0, parent=self.root,
+            "(0 — убрать):", minvalue=0,
+            maxvalue=core.MAX_LIMIT_MB, parent=self.root,
             initialvalue=self.store.data.get("total_limit", 0))
         if mb is not None:
             self.store.set_total_limit(mb)
@@ -456,15 +467,29 @@ class App:
             for path in paths:
                 if path in saved and winnet.is_blocked(path):
                     continue  # do not stack rules or risk removing a good one
-                winnet.block(path)
                 if path not in saved:
                     saved.append(path)
+                try:
+                    # On disk before the rule exists: no rule may be unknown.
+                    self.store.save()
+                    winnet.block(path)
+                except (OSError, subprocess.SubprocessError):
+                    if not self.rule_remains(path):
+                        saved.remove(path)
+                    raise
         except (OSError, subprocess.SubprocessError) as error:
             error_text = str(error)
-            if not saved:
-                del self.store.data["blocked"][name]
+        if not saved:
+            del self.store.data["blocked"][name]
         self.save()
         return error_text
+
+    def rule_remains(self, path):
+        """True also when the firewall cannot be asked."""
+        try:
+            return winnet.is_blocked(path)
+        except (OSError, subprocess.SubprocessError):
+            return True
 
     def unblock(self, name):
         """Remove the rules. Paths whose rule remains stay listed as blocked."""
@@ -509,7 +534,7 @@ class App:
             return
         mb = simpledialog.askinteger(
             "Дневной лимит", f"Лимит для {name}, МБ в день (0 — убрать):",
-            minvalue=0, parent=self.root)
+            minvalue=0, maxvalue=core.MAX_LIMIT_MB, parent=self.root)
         if mb is None:
             return
         auto = mb > 0 and name not in core.PROTECTED and messagebox.askyesno(
@@ -543,11 +568,17 @@ class App:
                     self.retry_unblock = time.monotonic() + 300
         for name, rule in self.store.exceeded():
             error = None
-            if rule["block"] and name not in self.store.data["blocked"]:
-                error = self.block(name)
-                if name in self.store.data["blocked"]:
-                    auto[name] = core.today()
-            suffix = " Доступ закрыт." if name in self.store.data["blocked"] else ""
+            blocked = self.store.data["blocked"]
+            # A block left over from yesterday's limit now belongs to today,
+            # otherwise the next unblock retry would lift it.
+            if rule["block"] and (name not in blocked or name in auto):
+                auto[name] = core.today()  # saved together with the path
+                if name not in blocked or self.known_paths(name):
+                    error = self.block(name)
+                if name not in blocked:
+                    del auto[name]
+            suffix = (" Доступ закрыт." if not error
+                      and name in self.store.data["blocked"] else "")
             if error:
                 suffix += f"\n{error}"
             self.save()
