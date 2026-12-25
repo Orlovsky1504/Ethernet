@@ -55,7 +55,7 @@ class Theme:
                 ("Muted.TLabel", c["bg"], c["muted"], self.font()),
                 ("Card.TLabel", c["card"], c["text"], self.font()),
                 ("CardTitle.TLabel", c["card"], c["muted"], self.font(9)),
-                ("Value.TLabel", c["card"], c["text"], self.font(17, True)),
+                ("Value.TLabel", c["card"], c["text"], self.font(15, True)),
                 ("CardHint.TLabel", c["card"], c["muted"], self.font(9)),
                 ("Logo.TLabel", c["side"], c["text"], self.font(13, True)),
                 ("Side.TLabel", c["side"], c["muted"], self.font(9))):
@@ -76,6 +76,25 @@ class Theme:
         for name in ("Nav.TButton", "Active.Nav.TButton"):
             s.configure(name, anchor="w", bordercolor=c["side"],
                         font=self.font(10, True))
+
+        s.configure("TCheckbutton", background=c["bg"], foreground=c["text"],
+                    indicatorbackground=c["card"], indicatorforeground=c["accent"],
+                    indicatormargin=(0, 0, px(6), 0))
+        s.map("TCheckbutton", background=[("active", c["bg"])],
+              indicatorbackground=[("active", c["hover"])])
+        s.configure("TCombobox", fieldbackground=c["card"], background=c["card"],
+                    foreground=c["text"], arrowcolor=c["muted"],
+                    bordercolor=c["line"], padding=px(4))
+        s.map("TCombobox", fieldbackground=[("readonly", c["card"])],
+              foreground=[("readonly", c["text"])],
+              selectbackground=[("readonly", c["card"])],
+              selectforeground=[("readonly", c["text"])],
+              background=[("active", c["hover"])])
+        # The drop-down list is a plain Tk widget: it has no ttk style.
+        for option, colour in (("background", "card"), ("foreground", "text"),
+                               ("selectBackground", "select"),
+                               ("selectForeground", "text")):
+            root.option_add(f"*TCombobox*Listbox.{option}", c[colour])
 
         s.configure("TEntry", fieldbackground=c["card"], foreground=c["text"],
                     insertcolor=c["text"], padding=px(6))

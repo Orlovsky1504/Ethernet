@@ -1,0 +1,122 @@
+"""Platform independent numbers behind the 1.8 tools: periods of the table,
+daily allowance, statistics, download time, ping and the text summary."""
+import datetime
+
+import core
+
+PERIODS = (("today", "Сегодня"), ("yesterday", "Вчера"), ("week", "7 дней"),
+           ("days30", "30 дней"), ("billing", "Расчётный период"))
+
+
+def _date(day):
+    return datetime.date.fromisoformat(day or core.today())
+
+
+def _back(last, count):
+    return [(last - datetime.timedelta(days=i)).isoformat()
+            for i in range(count - 1, -1, -1)]
+
+
+def period_dates(key, start_day=1, day=None):
+    """The dates of a period of the table, oldest first."""
+    now = _date(day)
+    if key == "yesterday":
+        return [(now - datetime.timedelta(days=1)).isoformat()]
+    if key == "billing":
+        start = _date(core.period_start(start_day, now.isoformat()))
+        return _back(now, (now - start).days + 1)
+    return _back(now, {"week": 7, "days30": 30}.get(key, 1))
+
+
+def period_usage(store, key, day=None):
+    """{program: [sent, received]} summed over the period."""
+    sums = {}
+    for date in period_dates(key, store.month()["day"], day):
+        for name, (sent, received) in store.usage(date).items():
+            item = sums.setdefault(name, [0, 0])
+            item[0] += sent
+            item[1] += received
+    return sums
+
+
+def days_left(start_day, day=None):
+    """Days of the billing month that are left, today included."""
+    now = _date(day)
+    start = _date(core.period_start(start_day, now.isoformat()))
+    # No period is longer than 31 days, so 32 days on is in the next one.
+    following = _date(core.period_start(
+        start_day, (start + datetime.timedelta(days=32)).isoformat()))
+    return (following - now).days
+
+
+def daily_allowance(store, day=None):
+    """Bytes a day that keep the month within its limit, or None without one.
+
+    The rest of the limit, counted from this morning, over the days that are
+    left: the figure does not shrink while today's share is being used.
+    """
+    rule = store.month()
+    if not rule["mb"]:
+        return None
+    day = day or core.today()
+    before = store.month_used(day) - sum(store.totals(day))
+    return max(rule["mb"] * 1024 * 1024 - before, 0) // days_left(rule["day"], day)
+
+
+def stats(history):
+    """(average a day, (date, bytes) of the largest day) or None.
+
+    Days before the first recorded one are not counted into the average.
+    """
+    sizes = [(date, sent + received) for date, sent, received in history]
+    while sizes and not sizes[0][1]:
+        del sizes[0]
+    if not sizes:
+        return None
+    return (sum(s for _, s in sizes) // len(sizes),
+            max(sizes, key=lambda item: item[1]))
+
+
+def transfer_seconds(gigabytes, mbit):
+    """How long a download takes at the measured speed."""
+    return gigabytes * 1024 ** 3 / (mbit * 125_000)
+
+
+def ping_stats(times):
+    """times: ms or None per attempt. None if nothing answered."""
+    good = [t for t in times if t is not None]
+    if not good:
+        return None
+    steps = [abs(a - b) for a, b in zip(good, good[1:])]
+    return {"min": min(good), "max": max(good),
+            "avg": sum(good) / len(good),
+            "jitter": sum(steps) / max(len(steps), 1),
+            "loss": 100 * (len(times) - len(good)) / len(times)}
+
+
+def ping_verdict(found):
+    if found["loss"] > 3 or found["avg"] > 150 or found["jitter"] > 30:
+        return "Плохо для игр и звонков: будут рывки и задержки."
+    if found["loss"] > 0 or found["avg"] > 70 or found["jitter"] > 10:
+        return "Терпимо: звонки пройдут, в быстрых играх задержка заметна."
+    return "Отлично подходит для игр и звонков."
+
+
+def summary(store, day=None):
+    """Plain text about today, to paste into a chat or a ticket."""
+    day = day or core.today()
+    sent, received = store.totals(day)
+    lines = [f"TrafficGuard, {day}",
+             f"Сегодня: {core.human(sent + received)} (скачано "
+             f"{core.human(received)}, отдано {core.human(sent)})"]
+    month = store.month()
+    used = store.month_used(day)
+    line = f"За расчётный период: {core.human(used)}"
+    if month["mb"]:
+        line += f" из {core.human(month['mb'] * 1024 * 1024)}"
+    lines.append(line)
+    top = sorted(store.usage(day).items(), key=lambda i: (-sum(i[1]), i[0]))
+    if top:
+        lines.append("Больше всего сегодня:")
+        lines += [f"  {name}: {core.human(sum(v))}" for name, v in top[:5]]
+    return "\n".join(lines)

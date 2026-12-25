@@ -71,7 +71,9 @@ def connection_lines(connections, limit=200):
     """Readable lines: connections to others first, then open ports."""
     remote, ports = [], []
     for protocol, local, other, state, _ in connections:
-        if protocol == "TCP" and state != "LISTENING":
+        # A listener has no peer. Its state word is translated by some
+        # editions of Windows, so the empty address decides.
+        if protocol == "TCP" and state != "LISTENING" and not other.endswith(":0"):
             remote.append(f"TCP  {other}  {state}")
         else:
             ports.append(f"{protocol}  открытый порт {local.rsplit(':', 1)[-1]}")

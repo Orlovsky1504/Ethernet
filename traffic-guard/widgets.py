@@ -7,7 +7,7 @@ import core
 
 class Card(ttk.Frame):
     def __init__(self, parent, theme, title):
-        super().__init__(parent, style="Card.TFrame", padding=theme.px(12))
+        super().__init__(parent, style="Card.TFrame", padding=theme.px(10))
         ttk.Label(self, text=title, style="CardTitle.TLabel").pack(anchor="w")
         self.value = ttk.Label(self, style="Value.TLabel")
         self.value.pack(anchor="w")
@@ -44,10 +44,14 @@ class Chart(tk.Canvas):
 
 class SpeedChart(Chart):
     """data: [(down, up)] bytes per second, one point per second."""
-    POINTS = 60
+    POINTS = 60      # seconds shown
+    LONGEST = 900    # seconds remembered
+    RANGES = ((60, "Последняя минута"), (300, "Последние 5 минут"),
+              (900, "Последние 15 минут"))
 
     def redraw(self):
         self.delete("all")
+        self.data, everything = self.data[-self.POINTS:], self.data
         width, height = self.size()
         px, c = self.theme.px, self.theme.c
         top, bottom, left = px(26), height - px(8), px(12)
@@ -65,14 +69,36 @@ class SpeedChart(Chart):
                          bottom - (bottom - top) * point[index] / peak]
             if len(line) >= 4:
                 self.create_line(*line, fill=color, width=px(2))
-        self.label(left, px(12), "Последняя минута")
-        self.label(left + px(150), px(12), "● приём", color="down")
-        self.label(left + px(225), px(12), "● отдача", color="up")
+        item = self.label(left, px(12), dict(self.RANGES)[self.POINTS] + " ▾")
+        item = self.label(self.bbox(item)[2] + px(16), px(12), "● приём",
+                          color="down")
+        self.label(self.bbox(item)[2] + px(12), px(12), "● отдача", color="up")
         self.label(right, px(12), f"макс. {core.human(peak)}/с", anchor="e")
+        self.data = everything
 
 
 class DaysChart(Chart):
-    """data: [(date, sent, received)], stacked bars."""
+    """data: [(date, sent, received)], stacked bars. A click picks a day."""
+
+    on_pick = None   # called with the date of the clicked bar
+    picked = None
+
+    def __init__(self, parent, theme, height):
+        super().__init__(parent, theme, height)
+        self.bind("<Button-1>", self.click)
+
+    def date_at(self, x):
+        width, _ = self.size()
+        left = self.theme.px(12)
+        if not self.data or not left <= x < width - left:
+            return None
+        slot = (width - 2 * left) / len(self.data)
+        return self.data[min(int((x - left) / slot), len(self.data) - 1)][0]
+
+    def click(self, event):
+        date = self.date_at(event.x)
+        if date and self.on_pick:
+            self.on_pick(date)
 
     def redraw(self):
         self.delete("all")
@@ -89,6 +115,9 @@ class DaysChart(Chart):
             x0, x1 = left + i * slot + gap / 2, left + (i + 1) * slot - gap / 2
             split = bottom - (bottom - top) * received / peak
             full = split - (bottom - top) * sent / peak
+            if date == self.picked:
+                self.create_rectangle(x0 - gap / 2, top - px(4), x1 + gap / 2,
+                                      bottom, fill=c["select"], width=0)
             self.create_rectangle(x0, split, x1, bottom, fill=c["down"], width=0)
             self.create_rectangle(x0, full, x1, split, fill=c["up"], width=0)
             if (len(self.data) - 1 - i) % every == 0:
@@ -105,18 +134,22 @@ class DaysChart(Chart):
 class TopChart(Chart):
     """data: [(name, bytes)], horizontal bars."""
 
+    title = "Самые прожорливые программы"
+
     def redraw(self):
         self.delete("all")
         width, height = self.size()
         px, c = self.theme.px, self.theme.c
-        self.label(px(12), px(14), "Самые прожорливые программы")
+        self.label(px(12), px(14), self.title)
         if not self.data:
             self.label(px(12), px(44), "Данных пока нет")
             return
         peak = max(self.data[0][1], 1)
         start, end = px(230), width - px(100)
-        row = min((height - px(34)) / len(self.data), px(30))
-        for i, (name, total) in enumerate(self.data):
+        # Only as many rows as fit without printing over each other.
+        shown = self.data[:max(int((height - px(34)) // px(18)), 1)]
+        row = min((height - px(34)) / len(shown), px(30))
+        for i, (name, total) in enumerate(shown):
             y = px(34) + i * row + row / 2
             short = name if len(name) <= 28 else name[:27] + "…"
             self.label(px(12), y, short, color="text")
@@ -124,6 +157,37 @@ class TopChart(Chart):
                 start, y - px(4), start + max((end - start) * total / peak, 2),
                 y + px(4), fill=c["accent"], width=0)
             self.label(width - px(12), y, core.human(total), anchor="e")
+
+
+class HoursChart(Chart):
+    """data: 24 totals, one for each hour of the day."""
+
+    title = "По часам"
+
+    def redraw(self):
+        self.delete("all")
+        width, height = self.size()
+        px, c = self.theme.px, self.theme.c
+        self.label(px(12), px(12), self.title)
+        if not any(self.data):
+            self.label(width / 2, height / 2, "Данных пока нет", "center")
+            return
+        peak = max(self.data)
+        busiest = self.data.index(peak)
+        self.label(width - px(12), px(12),
+                   f"пик в {busiest}:00 — {core.human(peak)}", anchor="e")
+        top, bottom, left = px(24), height - px(18), px(12)
+        slot = (width - 2 * left) / 24
+        for hour, total in enumerate(self.data):
+            x0 = left + hour * slot + px(1)
+            if total:
+                y = bottom - max((bottom - top) * total / peak, 1)
+                self.create_rectangle(x0, y, x0 + slot - px(2), bottom,
+                                      fill=c["accent"], width=0)
+            if hour % 3 == 0:
+                self.label(x0 + slot / 2, height - px(9), str(hour), "center",
+                           size=8)
+        self.create_line(left, bottom, width - left, bottom, fill=c["line"])
 
 
 class MiniWindow(tk.Toplevel):
@@ -135,11 +199,12 @@ class MiniWindow(tk.Toplevel):
         self.title("TrafficGuard")
         self.resizable(False, False)
         self.attributes("-topmost", True)
+        self.attributes("-alpha", 0.93)
         px = theme.px
         box = ttk.Frame(self, style="Card.TFrame", padding=px(12))
         box.pack(fill="both", expand=True)
         self.lines = []
-        for color in ("down", "up", "muted"):
+        for color in ("down", "up", "muted", "muted"):
             label = ttk.Label(box, style="Card.TLabel", width=24,
                               foreground=theme.c[color])
             label.pack(anchor="w")
@@ -148,10 +213,14 @@ class MiniWindow(tk.Toplevel):
         button.pack(fill="x", pady=(px(8), 0))
         self.protocol("WM_DELETE_WINDOW", restore)
 
-    def show(self, down, up, total):
+    def show(self, down, up, total, top=None):
+        busiest = "Сейчас тихо"
+        if top:
+            name = top[0] if len(top[0]) <= 22 else top[0][:21] + "…"
+            busiest = f"Больше всех: {name}"
         for label, text in zip(self.lines, (
                 f"↓ {core.human(down)}/с", f"↑ {core.human(up)}/с",
-                f"За сегодня: {core.human(total)}")):
+                f"За сегодня: {core.human(total)}", busiest)):
             label.config(text=text)
 
 

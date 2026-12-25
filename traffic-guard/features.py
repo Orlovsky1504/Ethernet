@@ -1,0 +1,247 @@
+"""Tools added in 1.8: periods of the table, history by day and hour, ping of
+a chosen server, upload test, download calculator and copy of a summary."""
+import socket
+import time
+import tkinter as tk
+from tkinter import messagebox, simpledialog, ttk
+
+import core
+import insight
+import speed
+import winnet
+
+PINGS = 20
+ACTIVE = 1024  # bytes a second; less is only keep-alive traffic
+
+
+class Features:
+    """Part of App."""
+
+    def init_features(self):
+        self.period_key = "today"
+        self.active_only = tk.BooleanVar(master=self.root, value=False)
+        self.picked_day = None
+        self.graph_range = 0
+
+    # ----- the table ------------------------------------------------------
+    def build_traffic_header(self, frame):
+        px = self.theme.px
+        row = ttk.Frame(frame)
+        row.pack(fill="x")
+        self.traffic_title = ttk.Label(row, style="Title.TLabel")
+        self.traffic_title.pack(side="left")
+        titles = [title for _, title in insight.PERIODS]
+        self.period_box = ttk.Combobox(
+            row, values=titles, state="readonly", width=18)
+        self.period_box.current(
+            [key for key, _ in insight.PERIODS].index(self.period_key))
+        self.period_box.pack(side="right")
+        self.period_box.bind("<<ComboboxSelected>>", lambda _: self.set_view(
+            insight.PERIODS[self.period_box.current()][0]))
+        ttk.Checkbutton(row, text="Только активные", variable=self.active_only,
+                        command=self.refresh).pack(side="right", padx=px(12))
+        ttk.Label(frame, style="Muted.TLabel", text=(
+            "Учёт идёт, пока программа открыта. Содержимое пакетов не "
+            "читается.")).pack(anchor="w", pady=(0, px(12)))
+        self.update_traffic_title()
+
+    def update_traffic_title(self):
+        title = dict(insight.PERIODS)[self.period_key]
+        self.traffic_title.config(
+            text="Трафик сегодня" if self.period_key == "today"
+            else f"Трафик: {title.lower()}")
+
+    def set_view(self, key):
+        self.period_key = key
+        self.period_box.selection_clear()
+        self.update_traffic_title()
+        self.refresh()
+
+    def shown_programs(self):
+        """(traffic of the chosen period, names of the rows)."""
+        if self.period_key == "today":
+            usage, names = self.store.usage(), self.store.names()
+        else:
+            usage = insight.period_usage(self.store, self.period_key)
+            # Blocked and limited programs stay reachable in every period.
+            names = (set(usage) | set(self.store.data["blocked"])
+                     | set(self.store.data["limits"]))
+        if self.active_only.get():
+            names = {n for n in names if self.speed.get(n, 0) >= ACTIVE}
+        return usage, names
+
+    def top_now(self):
+        """(program, bytes a second) that uses the network most, or None."""
+        if not self.speed:
+            return None
+        found = max(self.speed.items(), key=lambda item: item[1])
+        return found if found[1] >= ACTIVE else None
+
+    def allowance_line(self):
+        allowed = insight.daily_allowance(self.store)
+        return "" if allowed is None else f"\nв день до {core.human(allowed)}"
+
+    def update_title(self, down, up):
+        """A minimized window shows the speed on the taskbar."""
+        title = f"TrafficGuard {core.VERSION}"
+        if self.root.state() == "iconic":
+            title += f"  ↓ {core.human(down)}/с  ↑ {core.human(up)}/с"
+        if self.root.title() != title:
+            self.root.title(title)
+
+    # ----- speed graph ------------------------------------------------------
+    def bind_speed_chart(self):
+        chart = self.speed_chart
+        chart.POINTS = chart.RANGES[self.graph_range][0]
+        chart.configure(cursor="hand2")
+        chart.bind("<Button-1>", lambda _: self.next_range())
+
+    def next_range(self):
+        self.graph_range = (self.graph_range + 1) % len(self.speed_chart.RANGES)
+        self.speed_chart.POINTS = self.speed_chart.RANGES[self.graph_range][0]
+        self.speed_chart.show(self.samples)
+
+    # ----- history ----------------------------------------------------------
+    def pick_day(self, date):
+        """A second click on the same day returns to the whole period."""
+        self.picked_day = None if date == self.picked_day else date
+        self.refresh_history()
+
+    def show_history_data(self):
+        rows = self.store.history(self.history_days)
+        dates = [date for date, _, _ in rows]
+        if self.picked_day not in dates:
+            self.picked_day = None
+        day = self.picked_day
+        self.days_chart.picked = day
+        self.days_chart.show(rows)
+
+        text = f"Всего за период: {core.human(sum(s + r for _, s, r in rows))}"
+        found = insight.stats(rows)
+        if found:
+            average, (date, size) = found
+            text += (f"   ·   в среднем {core.human(average)} в день   ·   "
+                     f"максимум {core.human(size)} ({date[8:]}.{date[5:7]})")
+        self.period_total.config(text=text)
+
+        shown = day or core.today()
+        label = f"{shown[8:]}.{shown[5:7]}" if day else "сегодня"
+        self.hours_chart.title = f"По часам, {label}"
+        self.hours_chart.show(
+            self.store.data.get("hours", {}).get(shown, [0] * 24))
+        if day:
+            self.top_chart.title = (f"Программы за {label} (ещё один щелчок "
+                                    "по дню — весь период)")
+            sent_and_received = self.store.usage(day).items()
+            top = sorted(((n, sum(v)) for n, v in sent_and_received),
+                         key=lambda item: (-item[1], item[0]))[:8]
+        else:
+            self.top_chart.title = ("Самые прожорливые программы "
+                                    "(щёлкните по дню, чтобы открыть его)")
+            top = self.store.top_apps(self.history_days, 8)
+        self.top_chart.show(top)
+
+    def copy_summary(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(insight.summary(self.store))
+        messagebox.showinfo("Сводка", "Сводка за сегодня скопирована.")
+
+    # ----- connection page --------------------------------------------------
+    def save_log(self):
+        if not self.log_lines:
+            self.say("Журнал пуст: сначала запустите любую проверку.")
+            return
+        self.save_text("Сохранить журнал", ".txt",
+                       f"trafficguard-log-{core.today()}.txt",
+                       "\n".join(self.log_lines) + "\n")
+
+    def clear_log(self):
+        self.log_lines.clear()
+        self.log.config(state="normal")
+        self.log.delete("1.0", "end")
+        self.log.config(state="disabled")
+
+    def calculator(self):
+        tests = self.store.data.get("speed_tests", [])
+        if not tests or tests[-1][1] <= 0:
+            self.say("Сначала сделайте «Тест скорости»: расчёт идёт по нему.")
+            return
+        size = simpledialog.askfloat(
+            "Сколько качать?", "Размер загрузки, ГБ (например, игры):",
+            minvalue=0.01, maxvalue=100_000, parent=self.root)
+        if size is None:
+            return
+        mbit = tests[-1][1]
+        seconds = int(insight.transfer_seconds(size, mbit))
+        hours, minutes = seconds // 3600, seconds % 3600 // 60
+        took = (f"{hours} ч {minutes} мин" if hours else
+                f"{minutes} мин" if minutes else f"{seconds} с")
+        self.say(f"{size:g} ГБ при {mbit:.1f} Мбит/с: примерно {took}.")
+        month = self.store.month()
+        if month["mb"]:
+            left = max(month["mb"] * 1024 * 1024 - self.store.month_used(), 0)
+            wanted = size * 1024 ** 3
+            self.say(
+                f"Остаток месячного лимита {core.human(left)}: "
+                + ("хватит." if wanted <= left else
+                   f"не хватит {core.human(wanted - left)}."))
+
+    def ping_server(self):
+        if self.busy:
+            self.say("Подождите, идёт предыдущая операция…")
+            return
+        host = simpledialog.askstring(
+            "Пинг сервера", "Адрес сервера игры или сайта:", parent=self.root,
+            initialvalue=self.store.data.get("ping_host", "1.1.1.1"))
+        host = (host or "").strip()
+        if not host:
+            return
+        self.store.data["ping_host"] = host
+        self.save()
+        self.say(f"Пинг {host}: {PINGS} запросов…")
+
+        def work():
+            address = socket.getaddrinfo(host, None, socket.AF_INET)[0][4][0]
+            found = winnet.adapters()
+            if not found:
+                raise OSError("нет подключения к сети")
+            source = min(found, key=lambda a: a["total"])["ip"]
+            times = []
+            for _ in range(PINGS):
+                times.append(winnet.ping(source, address))
+                time.sleep(0.2)
+            return host, address, times
+
+        self.background(work, self.ping_done)
+
+    def ping_done(self, outcome):
+        host, address, times = outcome
+        found = insight.ping_stats(times)
+        if not found:
+            self.say(f"{host} ({address}) не отвечает на ping. Многие серверы "
+                     "его блокируют — это ещё не значит, что сервер недоступен.")
+            return
+        self.say(f"{host} ({address}): мин {found['min']:.0f} / средний "
+                 f"{found['avg']:.0f} / макс {found['max']:.0f} мс, джиттер "
+                 f"{found['jitter']:.0f} мс, потери {found['loss']:.0f}%")
+        self.say(insight.ping_verdict(found))
+
+    def upload_test(self):
+        if self.busy:
+            self.say("Подождите, идёт предыдущая операция…")
+            return
+        if not messagebox.askyesno(
+                "Тест отдачи", f"Отправка на сервер Cloudflare около "
+                f"{speed.SECONDS} секунд.\nТрафик расходуется по-настоящему, "
+                f"не больше {core.human(speed.UPLOAD_MAX)}.\nЗапустить?"):
+            return
+        self.say("Измеряю скорость отдачи…")
+        self.background(speed.measure_upload, self.upload_done)
+
+    def upload_done(self, result):
+        self.store.add_upload_test(time.time(), result["mbit"], result["server"])
+        self.budget.up = max(self.budget.up, result["mbit"] * 125_000)
+        self.save()
+        self.say(f"Скорость отдачи: {result['mbit']:.1f} Мбит/с "
+                 f"({result['mbit'] / 8:.1f} МБ/с), сервер {result['server']}, "
+                 f"отправлено {core.human(result['bytes'])}.")

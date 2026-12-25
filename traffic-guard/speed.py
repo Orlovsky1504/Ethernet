@@ -87,3 +87,62 @@ def measure(servers=SERVERS, threads=THREADS, seconds=SECONDS, warmup=WARMUP,
             return {"server": name, "mbit": rate * 8 / 1_000_000,
                     "bytes": received}
     raise OSError("Ни один сервер теста скорости не ответил. Проверьте подключение.")
+
+
+UPLOAD_SERVER = ("Cloudflare", "https://speed.cloudflare.com/__up")
+UPLOAD_THREADS = 4
+UPLOAD_MAX = 512 * 1024 * 1024
+PIECE_MIN, PIECE_MAX = 128 * 1024, 4 * 1024 * 1024
+
+
+def measure_upload(server=UPLOAD_SERVER, threads=UPLOAD_THREADS,
+                   seconds=SECONDS, max_bytes=UPLOAD_MAX):
+    """{"server", "mbit", "bytes"}. Only confirmed pieces are counted."""
+    name, url = server
+    stop, lock = threading.Event(), threading.Lock()
+    total = [0, 0, 0.0]  # confirmed bytes, bytes started, last confirmation
+    headers = {"User-Agent": f"TrafficGuard/{core.VERSION}",
+               "Content-Type": "application/octet-stream"}
+
+    def send():
+        size, failures = PIECE_MIN, 0
+        while not stop.is_set() and failures < RETRIES:
+            with lock:
+                if total[1] + size > max_bytes:
+                    return
+                total[1] += size
+            began = time.monotonic()
+            try:
+                request = urllib.request.Request(
+                    url, data=bytes(size), headers=headers)
+                with urllib.request.urlopen(request, timeout=15) as reply:
+                    reply.read()
+            except Exception:  # any network or protocol error: try again
+                failures += 1
+                stop.wait(0.2)
+                continue
+            now = time.monotonic()
+            with lock:
+                if not stop.is_set():
+                    total[0] += size
+                    total[2] = now
+            failures = 0
+            # Large pieces on a fast line, small ones on a slow line.
+            if now - began < 1:
+                size = min(size * 2, PIECE_MAX)
+
+    start = time.monotonic()
+    workers = [threading.Thread(target=send, daemon=True)
+               for _ in range(threads)]
+    for worker in workers:
+        worker.start()
+    while (time.monotonic() - start < seconds
+           and any(w.is_alive() for w in workers)):
+        time.sleep(0.05)
+    with lock:
+        stop.set()
+        sent, _, last = total
+    if not sent:
+        raise OSError("Сервер теста отдачи не ответил. Проверьте подключение.")
+    return {"server": name, "bytes": sent,
+            "mbit": sent * 8 / max(last - start, 0.001) / 1_000_000}
