@@ -41,9 +41,12 @@ class Features:
             insight.PERIODS[self.period_box.current()][0]))
         ttk.Checkbutton(row, text="Только активные", variable=self.active_only,
                         command=self.refresh).pack(side="right", padx=px(12))
-        ttk.Label(frame, style="Muted.TLabel", text=(
+        line = ttk.Frame(frame)
+        line.pack(fill="x", pady=(px(2), px(6)))
+        self.build_filter(line)
+        ttk.Label(line, style="Muted.TLabel", text=(
             "Учёт идёт, пока программа открыта. Содержимое пакетов не "
-            "читается.")).pack(anchor="w", pady=(0, px(12)))
+            "читается.")).pack(side="left")
         self.update_traffic_title()
 
     def update_traffic_title(self):
@@ -171,6 +174,7 @@ class Features:
         self.log.config(state="normal")
         self.log.delete("1.0", "end")
         self.log.config(state="disabled")
+        self.log_hint.place(relx=0.5, rely=0.5, anchor="center")
 
     def calculator(self):
         tests = self.store.data.get("speed_tests", [])
@@ -217,7 +221,12 @@ class Features:
         self.say(f"Пинг {host}: {PINGS} запросов…")
 
         def work():
-            address = socket.getaddrinfo(host, None, socket.AF_INET)[0][4][0]
+            try:
+                address = socket.getaddrinfo(
+                    host, None, socket.AF_INET)[0][4][0]
+            except (socket.gaierror, UnicodeError):
+                raise OSError(f"адрес {host} не найден (пинг работает только "
+                              "по IPv4)") from None
             found = winnet.adapters()
             if not found:
                 raise OSError("нет подключения к сети")

@@ -83,6 +83,8 @@ class Extras:
             if name not in data["blocked"]:
                 done.pop(name, None)
                 self.schedule_retry[name] = time.monotonic() + SCHEDULE_RETRY
+            else:
+                self.log_event(f"Пауза по расписанию: {name}")
 
     def skip_schedule(self, names):
         """The user opened these by hand: not again in the current window."""
@@ -370,7 +372,8 @@ class Extras:
                 if error:
                     errors.append(f"{name}: {error}")
         data["notify_new"] = settings.get("notify_new", False)
-        for key in ("upload_alert", "speed_bits", "notes", "hidden", "quiet"):
+        for key in ("upload_alert", "speed_bits", "notes", "hidden", "quiet",
+                    "daily_digest"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
         self.save()
@@ -386,7 +389,9 @@ class Extras:
                 ("speed_bits", "Скорость в Мбит/с", self.toggle_bits),
                 ("upload_alert", "Предупреждать о большой отдаче",
                  self.toggle_upload_alert),
-                ("quiet", "Тихий режим (только в журнал)", self.toggle_quiet)):
+                ("quiet", "Тихий режим (только в журнал)", self.toggle_quiet),
+                ("daily_digest", "Итоги вчерашнего дня при запуске",
+                 self.toggle_digest)):
             mark = "✓ " if self.store.data.get(key) else "    "
             menu.add_command(label=mark + label, command=command)
         menu.add_separator()
@@ -398,6 +403,8 @@ class Extras:
         menu.add_command(label="Вернуть все скрытые", command=self.unhide_all,
                          state="normal" if hidden else "disabled")
         menu.add_separator()
+        menu.add_command(label="Очистить историю трафика…",
+                         command=self.clear_statistics)
         menu.add_command(label="Горячие клавиши (F1)", command=self.show_help)
         button = self.settings_button
         self.popup(menu, button.winfo_rootx() + button.winfo_width(),

@@ -406,7 +406,7 @@ class AutoLimit:
     def build_auto_bar(self, frame):
         px = self.theme.px
         bar = ttk.Frame(frame)
-        bar.pack(fill="x", pady=(0, px(8)), before=self.table_holder)
+        bar.pack(fill="x", pady=(0, px(4)), before=self.table_holder)
         self.auto_button = ttk.Button(bar, command=self.toggle_auto)
         self.auto_button.pack(side="right")
         self.auto_label = ttk.Label(bar, justify="left")

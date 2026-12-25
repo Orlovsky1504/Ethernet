@@ -11,6 +11,7 @@ import urllib.request
 from tkinter import simpledialog, ttk
 
 import core
+import dashboard
 import insight
 import winnet
 
@@ -114,6 +115,7 @@ class Polish:
         self.period_key = ui.get("period", self.period_key)
         self.history_days = ui.get("history_days", self.history_days)
         self.active_only.set(ui.get("active_only", False))
+        self.filter_key = ui.get("filter", self.filter_key)
 
     def restore_window(self, width, height):
         """Saved size and place, else the default size. A place outside the
@@ -139,7 +141,8 @@ class Polish:
         ui = self.store.data.setdefault("ui", {})
         ui.update(page=self.page, sort=list(self.sort), period=self.period_key,
                   history_days=self.history_days,
-                  active_only=bool(self.active_only.get()))
+                  active_only=bool(self.active_only.get()),
+                  filter=self.filter_key)
         # A hidden or minimized window has no size worth keeping.
         state = self.root.state()
         if state == "normal" and self.root.winfo_width() > 100:
@@ -164,13 +167,11 @@ class Polish:
     def bind_hotkeys(self):
         root = self.root
         root.bind("<F1>", lambda _: self.show_help())
-        # The second name is the same key with the Russian layout.
-        for key in ("<Control-m>", "<Control-Cyrillic_softsign>"):
-            root.bind(key, lambda _: self.show_mini())
-        for key in ("<Control-e>", "<Control-Cyrillic_u>"):
-            root.bind(key, lambda _: self.export())
-        for key in ("<Control-j>", "<Control-Cyrillic_o>"):
-            root.bind(key, lambda _: self.show_journal())
+        for latin, cyrillic, run in (("m", "softsign", self.show_mini),
+                                     ("e", "u", self.export),
+                                     ("j", "o", self.show_journal)):
+            for key in dashboard.ctrl_keys(latin, cyrillic):
+                root.bind(key, lambda _, run=run: run())
 
     def bind_table_keys(self):
         # On the table only: Delete in the search field must stay Delete.
@@ -180,7 +181,7 @@ class Polish:
                 None if self.actions[i].instate(["disabled"]) else run()))
 
     def bind_copy_keys(self):
-        for key in ("<Control-c>", "<Control-Cyrillic_es>"):
+        for key in dashboard.ctrl_keys("c", "es"):
             self.tree.bind(key, lambda _: (
                 self.copy_details() if self.tree.selection() else None))
 
@@ -234,7 +235,7 @@ class Polish:
                 try:
                     with socket.create_connection((host, port), 3):
                         times.append((time.monotonic() - started) * 1000)
-                except socket.gaierror:
+                except (socket.gaierror, UnicodeError):
                     raise OSError(f"адрес {host} не найден") from None
                 except ConnectionRefusedError:
                     problem = "сервер отказал в соединении (порт закрыт)"

@@ -233,6 +233,103 @@ class PingChart(Chart):
                                  fill=c["danger"], width=px(2))
 
 
+class SparkLine(Chart):
+    """data: [(down, up)] of the last minute, without labels."""
+
+    def redraw(self):
+        self.delete("all")
+        width, height = self.size()
+        c = self.theme.c
+        peak = max([max(p) for p in self.data] + [10 * 1024])
+        step = (width - 4) / 59
+        first = width - 2 - step * (len(self.data) - 1)
+        for index, color in ((0, c["down"]), (1, c["up"])):
+            line = []
+            for i, point in enumerate(self.data):
+                line += [first + i * step,
+                         height - 2 - (height - 4) * point[index] / peak]
+            if len(line) >= 4:
+                self.create_line(*line, fill=color)
+
+
+class CalendarChart(Chart):
+    """data: weeks from overview.calendar(). A click picks a day."""
+
+    on_pick = None
+
+    def __init__(self, parent, theme, height):
+        super().__init__(parent, theme, height)
+        self.cells = []   # (x0, y0, x1, y1, date, bytes)
+        self.bind("<Button-1>", self.click)
+        self.bind("<Motion>", self.hover)
+        self.bind("<Leave>", lambda _: self.describe(None))
+
+    def date_at(self, x, y):
+        for x0, y0, x1, y1, date, size in self.cells:
+            if x0 <= x < x1 and y0 <= y < y1:
+                return date, size
+        return None
+
+    def click(self, event):
+        found = self.date_at(event.x, event.y)
+        if found and self.on_pick:
+            self.on_pick(found[0])
+
+    def hover(self, event):
+        self.describe(self.date_at(event.x, event.y))
+
+    def describe(self, found):
+        self.delete("info")
+        if found:
+            date, size = found
+            self.create_text(
+                self.theme.px(12), self.size()[1] - self.theme.px(14),
+                text=f"{date[8:]}.{date[5:7]}.{date[:4]} — {core.human(size)}",
+                anchor="w", fill=self.theme.c["text"],
+                font=self.theme.font(10), tags="info")
+        self.configure(cursor="hand2" if found else "")
+
+    def redraw(self):
+        self.delete("all")
+        self.cells = []
+        if not self.data:
+            return
+        width, height = self.size()
+        px, c = self.theme.px, self.theme.c
+        left, top = px(36), px(22)
+        cell = max(min((width - left - px(12)) / len(self.data),
+                       (height - top - px(30)) / 7), 4)
+        shades = [c["line"]] + [mix(c["card"], c["accent"], share)
+                                for share in (0.35, 0.55, 0.75, 1.0)]
+        for row, name in enumerate(("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")):
+            self.label(px(8), top + row * cell + cell / 2, name, size=8)
+        month, taken = None, 0
+        for column, week in enumerate(self.data):
+            x = left + column * cell
+            shown = [item for item in week if item]
+            if shown and shown[-1][0][5:7] != month:
+                month = shown[-1][0][5:7]
+                if x >= taken:  # two months in neighbour weeks would overlap
+                    item = self.label(x, px(10),
+                                      f"{shown[-1][0][8:]}.{month}", size=8)
+                    taken = self.bbox(item)[2] + px(6)
+            for row, item in enumerate(week):
+                if not item:
+                    continue
+                date, size, level = item
+                y = top + row * cell
+                box = (x + 1, y + 1, x + cell - 1, y + cell - 1)
+                self.create_rectangle(*box, fill=shades[level], width=0)
+                self.cells.append((*box, date, size))
+
+
+def mix(first, second, share):
+    """The color between two "#rrggbb" colors."""
+    pairs = ((int(first[i:i + 2], 16), int(second[i:i + 2], 16))
+             for i in (1, 3, 5))
+    return "#" + "".join(f"{round(a + (b - a) * share):02x}" for a, b in pairs)
+
+
 class MiniWindow(tk.Toplevel):
     """Small always-on-top speed meter shown instead of the main window."""
 
@@ -252,12 +349,17 @@ class MiniWindow(tk.Toplevel):
                               foreground=theme.c[color])
             label.pack(anchor="w")
             self.lines.append(label)
+        self.graph = SparkLine(box, theme, 36)
+        self.graph.configure(width=px(150))
+        self.graph.pack(fill="x", pady=(px(6), 0))
         button = ttk.Button(box, text="Развернуть", command=restore)
         button.pack(fill="x", pady=(px(8), 0))
         self.protocol("WM_DELETE_WINDOW", restore)
 
     def show(self, down, up, total, top=None,
-             rate=lambda speed: core.human(speed) + "/с", limit=""):
+             rate=lambda speed: core.human(speed) + "/с", limit="",
+             samples=()):
+        self.graph.show(samples)
         busiest = "Сейчас тихо"
         if top:
             name = top[0] if len(top[0]) <= 22 else top[0][:21] + "…"

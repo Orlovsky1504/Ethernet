@@ -18,8 +18,10 @@ from unittest import mock
 import auto
 import insight
 import core
+import dashboard
 import journal
 import more
+import overview
 import polish
 import etw
 import main
@@ -1690,6 +1692,128 @@ class Version110Tests(unittest.TestCase):
         self.assertIsNone(self.app.journal_window)
         self.app.show_journal()
         self.assertIn("something", self.app.journal_text.get("1.0", "end"))
+
+
+class Version111Tests(unittest.TestCase):
+    """Calendar, kinds, filter, who is online, digest, removal and fixes."""
+
+    setUp = Version19Tests.setUp
+    open = Version19Tests.open
+    destroy = Version19Tests.destroy
+
+    def day(self, back):
+        return (datetime.date.today()
+                - datetime.timedelta(days=back)).isoformat()
+
+    def test_kinds(self):
+        self.app.store.add("steam.exe", 1, 2)
+        self.app.store.add("svchost.exe", 5, 5)
+        self.app.store.add("x.exe", 50, 50)
+        self.assertEqual(overview.kind_totals(self.app.store, 7), [
+            (overview.OTHER, 100), (overview.SYSTEM, 10), (core.GAMES, 3)])
+
+    def test_calendar_covers_the_history_in_whole_weeks(self):
+        store = self.app.store
+        store.add("a.exe", 0, 1000, day="2026-03-10")
+        store.add("a.exe", 0, 1, day="2026-03-09")
+        weeks = overview.calendar(store, day="2026-03-11")
+        self.assertTrue(all(len(week) == 7 for week in weeks))
+        items = {item[0]: item for week in weeks for item in week if item}
+        self.assertEqual(len(items), core.KEEP_DAYS)
+        self.assertEqual(items["2026-03-10"][2], overview.CALENDAR_LEVELS)
+        self.assertEqual(items["2026-03-09"][2], 1)  # visible however small
+        self.assertEqual(items["2026-03-11"][2], 0)
+
+    def test_who_is_online(self):
+        rows = overview.online_programs([
+            ("TCP", "10.0.0.2:5000", "1.2.3.4:443", "ESTABLISHED", 7),
+            ("TCP", "10.0.0.2:5001", "1.2.3.4:443", "ESTABLISHED", 7),
+            ("TCP", "127.0.0.1:5002", "127.0.0.1:80", "ESTABLISHED", 8),
+            ("TCP", "10.0.0.2:5003", "1.2.3.4:443", "TIME_WAIT", 0),
+            ("TCP", "[::]:80", "[::]:0", "LISTENING", 9),
+            ("UDP", "0.0.0.0:53", "", "", 9)], {7: "a.exe", 9: "b.exe"}.get)
+        self.assertEqual(rows, [("a.exe", 2, ["1.2.3.4"], 0),
+                                ("b.exe", 0, [], 2)])
+        self.assertIn("a.exe", overview.online_lines(rows)[0])
+
+    def test_digest_once_a_day(self):
+        self.app.store.add("a.exe", 10, 2000, day=self.day(1))
+        self.app.digest_step()
+        self.app.alert.assert_not_called()  # switched off
+        self.app.toggle_digest()
+        self.app.digest_step()
+        self.app.digest_step()
+        self.app.alert.assert_called_once()
+        self.assertIn("a.exe", self.app.alert.call_args[0][1])
+        saved = core.Store(self.state)
+        self.assertIsNone(saved.damaged_copy)
+        self.assertEqual(saved.data["digest_day"], core.today())
+
+    def test_filter_of_the_table(self):
+        self.app.store.add("a.exe", 1, 1)
+        self.app.store.add("steam.exe", 1, 1)
+        self.app.store.set_limit("idle.exe", 5, False)
+        for key, expected in (("background", {"steam.exe"}),
+                              ("limited", {"idle.exe"}),
+                              ("blocked", set()),
+                              ("all", {"a.exe", "steam.exe", "idle.exe"})):
+            self.app.set_filter(key)
+            self.assertEqual(set(self.app.tree.get_children()), expected, key)
+        self.app.set_filter("limited")
+        self.app.remember_ui()
+        self.app.save()
+        self.assertEqual(self.open().filter_key, "limited")
+
+    def test_removal_of_history_keeps_the_rules(self):
+        store = self.app.store
+        store.add("a.exe", 1, 1, hour=3)
+        store.add("b.exe", 1, 1)
+        store.set_limit("a.exe", 5, False)
+        with mock.patch.object(dashboard.messagebox, "askyesno",
+                               return_value=True):
+            self.app.forget_statistics("a.exe")
+            self.assertEqual(list(store.usage()), ["b.exe"])
+            self.app.clear_statistics()
+        saved = core.Store(self.state)
+        self.assertIsNone(saved.damaged_copy)
+        self.assertEqual(saved.data["days"], {})
+        self.assertIn("a.exe", saved.data["limits"])
+
+    def test_bulk_unblocking_is_in_the_journal(self):
+        self.app.store.data["blocked"] = {"a.exe": [self.program]}
+        with mock.patch.object(main.messagebox, "askyesno", return_value=True):
+            self.app.unblock_all()
+        self.assertIn("a.exe", self.app.store.data["events"][-1][1])
+
+    def test_scheduled_pause_is_in_the_journal(self):
+        now = datetime.datetime.now()
+        minute = now.hour * 60 + now.minute
+        self.app.set_schedule(
+            "a.exe", [(minute - 5) % 1440, (minute + 30) % 1440])
+        self.assertIn("расписанию", self.app.store.data["events"][-1][1])
+
+    def test_shortcuts_with_caps_lock_and_russian_layout(self):
+        self.assertEqual(dashboard.ctrl_keys("j", "o"), [
+            "<Control-j>", "<Control-J>", "<Control-Cyrillic_o>",
+            "<Control-Cyrillic_O>"])
+        for key in dashboard.ctrl_keys("j", "o"):
+            self.assertTrue(self.app.root.bind(key), key)
+        self.assertIn("<Control-Key-Cyrillic_em>",
+                      self.app.root.event_info("<<Paste>>"))
+
+    def test_new_windows_and_theme(self):
+        self.app.store.add("a.exe", 1, 1)
+        self.app.show_calendar()
+        self.app.show_kinds()
+        self.app.show_kinds(7)
+        self.app.open_day(self.day(20))
+        self.assertEqual((self.app.history_days, self.app.picked_day),
+                         (30, self.day(20)))
+        self.app.refresh()
+        self.app.tree.selection_set("a.exe")
+        self.app.toggle_theme()
+        self.assertEqual(self.app.tree.selection(), ("a.exe",))
+        self.assertIsNone(self.app.calendar_window)
 
 
 if __name__ == "__main__":

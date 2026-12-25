@@ -68,7 +68,7 @@ class Theme:
                 ("Nav.TButton", c["side"], c["muted"], c["hover"]),
                 ("Active.Nav.TButton", c["card"], c["accent"], c["card"])):
             s.configure(name, background=back, foreground=fore, relief="flat",
-                        padding=(px(14), px(7)), bordercolor=c["line"],
+                        padding=(px(11), px(5)), bordercolor=c["line"],
                         lightcolor=back, darkcolor=back)
             s.map(name, background=[("disabled", c["bg"]), ("active", hover)],
                   foreground=[("disabled", c["muted"])],
@@ -84,7 +84,7 @@ class Theme:
               indicatorbackground=[("active", c["hover"])])
         s.configure("TCombobox", fieldbackground=c["card"], background=c["card"],
                     foreground=c["text"], arrowcolor=c["muted"],
-                    bordercolor=c["line"], padding=px(4))
+                    bordercolor=c["line"], padding=px(3))
         s.map("TCombobox", fieldbackground=[("readonly", c["card"])],
               foreground=[("readonly", c["text"])],
               selectbackground=[("readonly", c["card"])],
@@ -97,7 +97,7 @@ class Theme:
             root.option_add(f"*TCombobox*Listbox.{option}", c[colour])
 
         s.configure("TEntry", fieldbackground=c["card"], foreground=c["text"],
-                    insertcolor=c["text"], padding=px(6))
+                    insertcolor=c["text"], padding=px(4))
         s.configure("Treeview", background=c["card"], foreground=c["text"],
                     fieldbackground=c["card"], rowheight=px(28),
                     borderwidth=0)
