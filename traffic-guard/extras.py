@@ -138,13 +138,14 @@ class Extras:
         self.pause_selected(tools.minutes_to_midnight(datetime.datetime.now()))
 
     def pause_custom(self):
-        if not self.selected():
+        name = self.selected()
+        if not name:
             return
         minutes = simpledialog.askinteger(
             "Пауза", "На сколько минут закрыть сеть?", minvalue=1,
             maxvalue=24 * 60, parent=self.root, initialvalue=30)
-        if minutes:
-            self.pause_selected(minutes)
+        if minutes:  # the table may have changed while the box was open
+            self.pause_selected(minutes, name)
 
     # ----- new programs ---------------------------------------------------
     def notify_step(self):
@@ -365,6 +366,9 @@ class Extras:
                 if error:
                     errors.append(f"{name}: {error}")
         data["notify_new"] = settings.get("notify_new", False)
+        for key in ("upload_alert", "speed_bits"):
+            if key in settings:  # an older file says nothing about them
+                data[key] = settings[key]
         self.save()
         return errors
 
@@ -373,6 +377,15 @@ class Extras:
         menu.add_command(label="Сохранить в файл…", command=self.export_settings)
         menu.add_command(label="Загрузить из файла…",
                          command=self.import_settings)
+        menu.add_separator()
+        for key, label, command in (
+                ("speed_bits", "Скорость в Мбит/с", self.toggle_bits),
+                ("upload_alert", "Предупреждать о большой отдаче",
+                 self.toggle_upload_alert)):
+            mark = "✓ " if self.store.data.get(key) else "    "
+            menu.add_command(label=mark + label, command=command)
+        menu.add_separator()
+        menu.add_command(label="Горячие клавиши (F1)", command=self.show_help)
         button = self.settings_button
         self.popup(menu, button.winfo_rootx() + button.winfo_width(),
                    button.winfo_rooty())

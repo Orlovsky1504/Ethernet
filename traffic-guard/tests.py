@@ -18,6 +18,7 @@ from unittest import mock
 import auto
 import insight
 import core
+import polish
 import etw
 import main
 import speed
@@ -1431,7 +1432,8 @@ class Version18Tests(unittest.TestCase):
             pending.extend(self.app.root.tk.call("after", "info"))
             self.assertNotIn(self.app.after_id, pending)
 
-        with mock.patch.object(main.messagebox, "askyesno", return_value=True), \
+        with mock.patch.object(main.messagebox, "askyesnocancel",
+                               return_value=True), \
                 mock.patch.object(main.messagebox, "showerror", side_effect=failed), \
                 mock.patch.object(main.winnet, "unblock",
                                   side_effect=OSError("no")), \
@@ -1440,6 +1442,138 @@ class Version18Tests(unittest.TestCase):
                 mock.patch.object(self.app.monitor, "stop"), \
                 mock.patch.object(self.app.root, "destroy"):
             self.app.close()
+
+
+class Version19Tests(unittest.TestCase):
+    """Speed units, session, upload warning, layout and the 1.9 fixes."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.state = os.path.join(folder.name, "state.json")
+        self.program = os.path.join(folder.name, "a.exe")
+        open(self.program, "w").close()
+        for name in ("block", "unblock", "set_qos", "is_blocked"):
+            patch = mock.patch.object(main.winnet, name)
+            patch.start()
+            self.addCleanup(patch.stop)
+        main.winnet.is_blocked.return_value = False
+        self.app = self.open()
+
+    def open(self):
+        root = tk.Tk()
+        root.withdraw()
+        with mock.patch.object(main.TrafficMonitor, "start"):
+            app = main.App(root, data_path=self.state)
+        app.paths["a.exe"] = [self.program]
+        app.alert = mock.Mock()
+        self.addCleanup(self.destroy, app)
+        return app
+
+    def destroy(self, app):
+        try:
+            app.root.after_cancel(app.after_id)
+            app.root.destroy()
+        except tk.TclError:
+            pass
+
+    def test_helpers(self):
+        self.assertEqual(insight.parse_number(" 1,5 "), 1.5)
+        for bad in ("", None, "a", "-1", "0", "nan", "inf"):
+            self.assertIsNone(insight.parse_number(bad), bad)
+        for text, expected in (
+                ("https://example.com/a?b", ("example.com", None)),
+                (" 1.1.1.1:443 ", ("1.1.1.1", 443)),
+                ("[::1]:80", ("::1", 80)), ("::1", ("::1", None)),
+                ("host:99999", ("host", None))):
+            self.assertEqual(insight.split_address(text), expected, text)
+        self.assertEqual(insight.parse_trace("ip=10.0.0.1\nloc=RU\n"),
+                         ("10.0.0.1", "RU"))
+        self.assertIsNone(insight.parse_trace("<html>"))
+        self.assertEqual(insight.bit_rate(125_000), "1.0 Мбит/с")
+
+    def test_comparison_needs_the_whole_earlier_period(self):
+        store = core.Store(self.state)
+        for day, size in (("2026-01-01", 100), ("2026-01-08", 150)):
+            store.add("a.exe", 0, size, day)
+        self.assertEqual(insight.compare(store, 7, "2026-01-14"), 50)
+        self.assertIsNone(insight.compare(store, 7, "2026-01-13"))
+        self.assertIsNone(insight.compare(store, core.KEEP_DAYS, "2026-01-14"))
+
+    def test_quiet_selected_program_stays_in_the_active_table(self):
+        self.app.store.add("a.exe", 1, 1)
+        self.app.refresh()
+        self.app.tree.selection_set("a.exe")
+        self.app.active_only.set(True)
+        self.app.refresh()
+        self.assertEqual(self.app.tree.selection(), ("a.exe",))
+
+    def test_running_pause_gets_a_new_end(self):
+        self.app.pause_selected(15, "a.exe")
+        first = self.app.store.data["pause"]["a.exe"]
+        self.app.pause_selected(60, "a.exe")
+        self.assertGreater(self.app.store.data["pause"]["a.exe"], first)
+
+    def test_custom_pause_keeps_the_program_chosen_before_the_box(self):
+        self.app.selected = lambda: "a.exe"
+
+        def answer(*_, **__):
+            self.app.selected = lambda: None
+            return 5
+
+        with mock.patch("extras.simpledialog.askinteger", answer):
+            self.app.pause_custom()
+        self.assertIn("a.exe", self.app.store.data["pause"])
+
+    def test_exit_can_be_cancelled(self):
+        self.app.pause_selected(60, "a.exe")
+        with mock.patch.object(main.messagebox, "askyesnocancel",
+                               return_value=None):
+            self.app.close()
+        self.assertTrue(self.app.root.winfo_exists())
+        self.assertIn("a.exe", self.app.store.data["pause"])
+
+    def test_heavy_upload_is_reported_once(self):
+        self.app.store.data["upload_alert"] = True
+        self.app.flows = {"a.exe": (150 * 1024 * 1024, 0)}
+        for moment in (0, 10, 20):
+            self.app.upload_step(moment)
+        self.assertEqual(self.app.alert.call_count, 1)
+
+    def test_slow_upload_is_not_reported(self):
+        self.app.store.data["upload_alert"] = True
+        self.app.flows = {"a.exe": (150 * 1024 * 1024, 0)}
+        self.app.upload_step(0)
+        self.app.upload_step(polish.UPLOAD_PERIOD + 1)
+        self.app.alert.assert_not_called()
+
+    def test_session_counter(self):
+        self.app.flows = {"a.exe": (10, 20)}
+        self.app.session_step(1.0)
+        self.app.session_step(2.0)
+        self.assertEqual((self.app.session, self.app.session_peak),
+                         ([20, 40], 30))
+        self.app.reset_session()
+        self.assertEqual(self.app.session, [0, 0])
+
+    def test_layout_and_units_survive_a_restart(self):
+        self.app.show_page("history")
+        self.app.sort = ("app", False)
+        self.app.period_key = "week"
+        self.app.store.data["speed_bits"] = True
+        self.app.remember_ui()
+        self.app.save()
+        again = self.open()
+        self.assertEqual((again.page, again.sort, again.period_key),
+                         ("history", ("app", False), "week"))
+        self.assertIn("бит/с", again.rate(10))
+        self.assertIsNone(again.store.damaged_copy)
+
+    def test_bad_layout_is_dropped(self):
+        found = core.clean_state({"ui": {
+            "page": [], "sort": [{}, 1], "period": {}, "history_days": [7],
+            "geometry": 5, "mini": ["1", 2], "active_only": "yes"}})
+        self.assertEqual(found["ui"], {})
 
 
 if __name__ == "__main__":

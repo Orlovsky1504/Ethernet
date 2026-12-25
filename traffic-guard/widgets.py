@@ -8,6 +8,7 @@ import core
 class Card(ttk.Frame):
     def __init__(self, parent, theme, title):
         super().__init__(parent, style="Card.TFrame", padding=theme.px(10))
+        self.theme = theme
         ttk.Label(self, text=title, style="CardTitle.TLabel").pack(anchor="w")
         self.value = ttk.Label(self, style="Value.TLabel")
         self.value.pack(anchor="w")
@@ -15,7 +16,10 @@ class Card(ttk.Frame):
         self.hint.pack(anchor="w")
 
     def show(self, value, hint="", color=""):
-        self.value.config(text=value, foreground=color)
+        # A long value in the big font would be cut off in a small window.
+        self.value.config(text=value, foreground=color,
+                          font=self.theme.font(13, True) if len(value) > 9
+                          else "")
         self.hint.config(text=hint)
 
 
@@ -49,6 +53,8 @@ class SpeedChart(Chart):
     RANGES = ((60, "Последняя минута"), (300, "Последние 5 минут"),
               (900, "Последние 15 минут"))
 
+    rate = staticmethod(lambda speed: core.human(speed) + "/с")
+
     def redraw(self):
         self.delete("all")
         self.data, everything = self.data[-self.POINTS:], self.data
@@ -73,7 +79,7 @@ class SpeedChart(Chart):
         item = self.label(self.bbox(item)[2] + px(16), px(12), "● приём",
                           color="down")
         self.label(self.bbox(item)[2] + px(12), px(12), "● отдача", color="up")
-        self.label(right, px(12), f"макс. {core.human(peak)}/с", anchor="e")
+        self.label(right, px(12), f"макс. {self.rate(peak)}", anchor="e")
         self.data = everything
 
 
@@ -213,13 +219,14 @@ class MiniWindow(tk.Toplevel):
         button.pack(fill="x", pady=(px(8), 0))
         self.protocol("WM_DELETE_WINDOW", restore)
 
-    def show(self, down, up, total, top=None):
+    def show(self, down, up, total, top=None,
+             rate=lambda speed: core.human(speed) + "/с"):
         busiest = "Сейчас тихо"
         if top:
             name = top[0] if len(top[0]) <= 22 else top[0][:21] + "…"
             busiest = f"Больше всех: {name}"
         for label, text in zip(self.lines, (
-                f"↓ {core.human(down)}/с", f"↑ {core.human(up)}/с",
+                f"↓ {rate(down)}", f"↑ {rate(up)}",
                 f"За сегодня: {core.human(total)}", busiest)):
             label.config(text=text)
 

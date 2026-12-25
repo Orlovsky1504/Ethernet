@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
@@ -93,7 +93,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "month_limit", "pause", "warned", "autostart", "retry", "watch",
          "speed_tests", "outages", "priority", "priority_blocked", "nla_before",
          "auto_limit", "auto_held", "auto_rules", "do_before", "schedules",
-         "schedule_done", "notify_new", "hours", "upload_tests", "ping_host")
+         "schedule_done", "notify_new", "hours", "upload_tests", "ping_host",
+         "speed_bits", "upload_alert", "ui")
 
 
 def _count(value, high=2 ** 63):
@@ -131,6 +132,28 @@ def _window(value):
     return (isinstance(value, list) and len(value) == 2
             and all(_count(v, 24 * 60 - 1) for v in value)
             and value[0] != value[1])
+
+
+def _layout(ui):
+    """How the window was left: page, table, size and place."""
+    def one_of(*values):
+        return lambda v: isinstance(v, str) and v in values
+
+    checks = {
+        "page": one_of("traffic", "history", "route"),
+        "period": one_of("today", "yesterday", "week", "days30", "billing"),
+        "history_days": lambda v: _count(v) and v in (7, 30, KEEP_DAYS),
+        "sort": lambda v: (isinstance(v, list) and len(v) == 2
+                           and one_of("app", "speed", "down", "up", "today",
+                                      "limit", "note")(v[0])
+                           and isinstance(v[1], bool)),
+        "geometry": lambda v: isinstance(v, str) and len(v) < 40,
+        "mini": lambda v: (isinstance(v, list) and len(v) == 2
+                           and all(type(n) is int for n in v)),
+        "zoomed": lambda v: isinstance(v, bool),
+        "active_only": lambda v: isinstance(v, bool),
+    }
+    return {k: v for k, v in ui.items() if k in checks and checks[k](v)}
 
 
 def _retrying(action, attempts=5):
@@ -220,7 +243,10 @@ def clean_state(loaded):
     if "nla_before" in loaded and (
             loaded["nla_before"] is None or isinstance(loaded["nla_before"], str)):
         data["nla_before"] = loaded["nla_before"]
-    for key in ("autostart", "watch", "auto_limit", "notify_new"):
+    if isinstance(loaded.get("ui"), dict):
+        data["ui"] = _layout(loaded["ui"])
+    for key in ("autostart", "watch", "auto_limit", "notify_new",
+                "speed_bits", "upload_alert"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
     for key, keep in (("speed_tests", _speed_test), ("outages", _outage),
