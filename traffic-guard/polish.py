@@ -29,6 +29,8 @@ HOTKEYS = (
     ("F2", "дневной лимит выбранной программы"),
     ("Ctrl+M", "мини-окно"),
     ("Ctrl+E", "экспорт истории в CSV"),
+    ("Ctrl+C", "копировать сведения о выбранной программе"),
+    ("Ctrl+J", "журнал событий"),
     ("F1", "эта справка"),
 )
 
@@ -167,6 +169,8 @@ class Polish:
             root.bind(key, lambda _: self.show_mini())
         for key in ("<Control-e>", "<Control-Cyrillic_u>"):
             root.bind(key, lambda _: self.export())
+        for key in ("<Control-j>", "<Control-Cyrillic_o>"):
+            root.bind(key, lambda _: self.show_journal())
 
     def bind_table_keys(self):
         # On the table only: Delete in the search field must stay Delete.
@@ -174,6 +178,11 @@ class Polish:
                                     ("<F2>", 2, self.limit_selected)):
             self.tree.bind(key, lambda _, i=index, run=command: (
                 None if self.actions[i].instate(["disabled"]) else run()))
+
+    def bind_copy_keys(self):
+        for key in ("<Control-c>", "<Control-Cyrillic_es>"):
+            self.tree.bind(key, lambda _: (
+                self.copy_details() if self.tree.selection() else None))
 
     def show_help(self):
         if self.help_window and self.help_window.winfo_exists():
@@ -208,7 +217,8 @@ class Polish:
         text = simpledialog.askstring(
             "Проверить порт", "Адрес и порт, например example.com:443",
             parent=self.root,
-            initialvalue=self.store.data.get("ping_host", "example.com") + ":443")
+            initialvalue=insight.join_address(
+                self.store.data.get("ping_host", "example.com"), 443))
         if not (text or "").strip():
             return
         host, port = insight.split_address(text)

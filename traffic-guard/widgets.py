@@ -79,7 +79,9 @@ class SpeedChart(Chart):
         item = self.label(self.bbox(item)[2] + px(16), px(12), "● приём",
                           color="down")
         self.label(self.bbox(item)[2] + px(12), px(12), "● отдача", color="up")
-        self.label(right, px(12), f"макс. {self.rate(peak)}", anchor="e")
+        # The scale has a floor; the figure is what was really seen.
+        seen = max((max(p) for p in self.data), default=0)
+        self.label(right, px(12), f"макс. {self.rate(seen)}", anchor="e")
         self.data = everything
 
 
@@ -196,6 +198,41 @@ class HoursChart(Chart):
         self.create_line(left, bottom, width - left, bottom, fill=c["line"])
 
 
+class PingChart(Chart):
+    """data: ms or None for each check; a missed one is a red mark."""
+
+    def redraw(self):
+        self.delete("all")
+        width, height = self.size()
+        px, c = self.theme.px, self.theme.c
+        top, bottom, left = px(24), height - px(10), px(12)
+        right = width - px(12)
+        good = [t for t in self.data if t is not None]
+        peak = max(good + [50])
+        for part in (0, 0.5, 1):
+            y = bottom - (bottom - top) * part
+            self.create_line(left, y, right, y, fill=c["line"])
+        self.label(left, px(12), f"шкала до {peak:.0f} мс")
+        step = (right - left) / 119
+        first = right - step * (len(self.data) - 1)
+        line = []
+        for i, ms in enumerate(list(self.data) + [None]):
+            x = first + i * step
+            if ms is not None:
+                line += [x, bottom - (bottom - top) * ms / peak]
+                continue
+            if len(line) >= 4:
+                self.create_line(*line, fill=c["accent"], width=px(2))
+            elif line:
+                self.create_oval(line[0] - px(2), line[1] - px(2),
+                                 line[0] + px(2), line[1] + px(2),
+                                 fill=c["accent"], width=0)
+            line = []
+            if i < len(self.data):
+                self.create_line(x, bottom, x, bottom - px(12),
+                                 fill=c["danger"], width=px(2))
+
+
 class MiniWindow(tk.Toplevel):
     """Small always-on-top speed meter shown instead of the main window."""
 
@@ -210,7 +247,7 @@ class MiniWindow(tk.Toplevel):
         box = ttk.Frame(self, style="Card.TFrame", padding=px(12))
         box.pack(fill="both", expand=True)
         self.lines = []
-        for color in ("down", "up", "muted", "muted"):
+        for color in ("down", "up", "muted", "muted", "muted"):
             label = ttk.Label(box, style="Card.TLabel", width=24,
                               foreground=theme.c[color])
             label.pack(anchor="w")
@@ -220,14 +257,15 @@ class MiniWindow(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", restore)
 
     def show(self, down, up, total, top=None,
-             rate=lambda speed: core.human(speed) + "/с"):
+             rate=lambda speed: core.human(speed) + "/с", limit=""):
         busiest = "Сейчас тихо"
         if top:
             name = top[0] if len(top[0]) <= 22 else top[0][:21] + "…"
             busiest = f"Больше всех: {name}"
         for label, text in zip(self.lines, (
                 f"↓ {rate(down)}", f"↑ {rate(up)}",
-                f"За сегодня: {core.human(total)}", busiest)):
+                f"За сегодня: {core.human(total)}", busiest,
+                limit or "Лимит на день не задан")):
             label.config(text=text)
 
 
