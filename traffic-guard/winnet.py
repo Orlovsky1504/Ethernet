@@ -227,6 +227,45 @@ def connections():
     return tools.parse_netstat(p.stdout.decode("ascii", "replace"))
 
 
+def file_info(path):
+    """{"CompanyName": …, "FileDescription": …} from the properties of a file.
+
+    Anyone can write anything there: it helps to recognise a program and is no
+    proof of its origin.
+    """
+    version = system_dll("version")
+    version.GetFileVersionInfoSizeW.argtypes = [C.c_wchar_p, C.c_void_p]
+    version.GetFileVersionInfoW.argtypes = [
+        C.c_wchar_p, C.c_uint32, C.c_uint32, C.c_void_p]
+    version.VerQueryValueW.argtypes = [
+        C.c_void_p, C.c_wchar_p, C.POINTER(C.c_void_p), C.POINTER(C.c_uint32)]
+    size = version.GetFileVersionInfoSizeW(path, None)
+    if not size:
+        return {}
+    block = C.create_string_buffer(size)
+    if not version.GetFileVersionInfoW(path, 0, size, block):
+        return {}
+    pointer, length = C.c_void_p(), C.c_uint32()
+
+    def query(key):
+        return version.VerQueryValueW(
+            block, key, C.byref(pointer), C.byref(length)) and length.value
+
+    languages = []
+    if query("\\VarFileInfo\\Translation") and length.value >= 4:
+        words = C.cast(pointer, C.POINTER(C.c_uint16))
+        languages.append(f"{words[0]:04x}{words[1]:04x}")
+    result = {}
+    for name in ("CompanyName", "FileDescription"):
+        for language in (*languages, "040904b0", "040904e4"):
+            if query(f"\\StringFileInfo\\{language}\\{name}"):
+                text = C.wstring_at(pointer, length.value).split("\0")[0].strip()
+                if text:
+                    result[name] = text[:120]
+                    break
+    return result
+
+
 def open_page(url):
     """Open a web page without giving the browser our administrator rights."""
     system32 = os.path.normpath(system_exe())

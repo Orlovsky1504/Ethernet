@@ -22,6 +22,7 @@ from auto import AutoLimit
 from etw import TrafficMonitor
 from extras import Extras
 from features import Features
+from more import More
 from polish import Polish
 from priority import Priority
 from theme import Theme
@@ -42,7 +43,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(AutoLimit, Priority, Extras, Features, Polish):
+class App(AutoLimit, Priority, Extras, Features, Polish, More):
     def __init__(self, root, data_path=DATA):
         self.root = root
         self.store = core.Store(data_path)
@@ -75,6 +76,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
         self.init_extras()
         self.init_features()
         self.init_polish()
+        self.init_more()
         self.save_failed = False
 
         self.samples = collections.deque(maxlen=SpeedChart.LONGEST)
@@ -122,6 +124,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
     # ----- window layout -----------------------------------------------
     def build(self):
         """(Re)create all widgets; also used to switch the theme."""
+        self.close_more()
         for child in self.root.winfo_children():
             if child is not self.notice:  # an unread warning stays
                 child.destroy()
@@ -143,6 +146,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
             self.nav[key].pack(fill="x", pady=px(2))
             self.pages[key] = ttk.Frame(body)
             make(self.pages[key])
+        ttk.Button(side, style="Nav.TButton", text="☰ Журнал",
+                   command=self.show_journal).pack(fill="x", pady=px(2))
         ttk.Button(side, style="Nav.TButton", command=self.toggle_theme,
                    text="☀ Светлая тема" if self.theme.name == "dark"
                    else "☾ Тёмная тема").pack(side="bottom", fill="x")
@@ -288,6 +293,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
         self.tree.bind("<Double-1>", self.double_click)
         self.tree.bind("<Return>", lambda _: self.show_details())
         self.bind_table_keys()
+        self.bind_copy_keys()
 
     def build_history(self, frame):
         px = self.theme.px
@@ -308,8 +314,12 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
         ttk.Button(bar, text="Сводка в буфер",
                    command=self.copy_summary).pack(
                        side="right", padx=(0, px(8)))
-        self.period_total = ttk.Label(frame, style="Muted.TLabel")
-        self.period_total.pack(fill="x", pady=(0, px(6)))
+        summary = ttk.Frame(frame)
+        summary.pack(fill="x", pady=(0, px(6)))
+        ttk.Button(summary, text="По дням недели…",
+                   command=self.show_weekdays).pack(side="right")
+        self.period_total = ttk.Label(summary, style="Muted.TLabel")
+        self.period_total.pack(side="left", fill="x", expand=True)
         self.period_total.bind("<Configure>", lambda event:
                                event.widget.config(wraplength=event.width))
         self.days_chart = DaysChart(frame, self.theme, 160)
@@ -384,12 +394,16 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
 
     def tick(self):
         try:
+            # First: a failing step below must not hold back finished work.
+            while not self.jobs.empty():
+                self.root.after(0, self.jobs.get())
             now = time.monotonic()
             elapsed = max(now - self.last, 0.1)
             self.last = now
             current, down, up = self.collect()
             self.session_step(elapsed)
             self.upload_step()
+            self.download_step(elapsed)
             self.speed = {k: v / elapsed for k, v in current.items()}
             self.samples.append((down / elapsed, up / elapsed))
             self.check_monitor()
@@ -408,8 +422,6 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
             if now - self.saved > 30:
                 self.remember_ui()
                 self.save()
-            while not self.jobs.empty():
-                self.root.after(0, self.jobs.get())
         finally:  # one failure must not stop the accounting for good
             self.after_id = self.root.after(1000, self.tick)
 
@@ -507,6 +519,12 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
         rule_first = self.store.data.get("priority")
         if rule_first and rule_first["name"] == name and tag != "blocked":
             note = "★ Приоритет" + (" · " + note if note else "")
+        if name in self.awaited:
+            note = "↓ Жду конца загрузки" + (" · " + note if note else "")
+        own = self.store.data.get("notes", {}).get(name)
+        if own:  # the user's words replace the built-in hint
+            state = "" if note == core.HINTS.get(name) else note
+            note = f"✎ {own}" if not state else f"{state} · ✎ {own}"
         values = {"app": name, "speed": self.rate(speed),
                   "down": core.human(received), "up": core.human(sent),
                   "today": core.human(sent + received),
@@ -529,7 +547,9 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
             self.tree.heading(key, text=title + mark)
         query = self.search.get().strip().lower()
         usage, names = self.shown_programs()
-        rows = {n: self.row(n, usage) for n in names if query in n.lower()}
+        notes = self.store.data.get("notes", {})
+        rows = {n: self.row(n, usage) for n in self.visible(names, query)
+                if query in n.lower() or query in notes.get(n, "").lower()}
         ordered = sorted(sorted(rows), key=lambda n: rows[n][1][column],
                          reverse=descending)
         for item in self.tree.get_children():
@@ -546,7 +566,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
         if rows:
             self.empty.place_forget()
         else:
-            filtered = query or self.period_key != "today" or self.active_only.get()
+            filtered = (query or self.period_key != "today"
+                        or self.active_only.get() or names)
             self.empty.config(text="Ничего не найдено." if filtered else
                               "Пока тихо: программы появятся, как только выйдут в сеть.")
             self.empty.place(relx=0.5, rely=0.55, anchor="center")
@@ -572,7 +593,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
                                  + self.session_line())
         mb = self.store.data.get("total_limit")
         if mb:
-            share = 100 * (sent + received) / (mb * 1024 * 1024)
+            share = share_of_day = 100 * (sent + received) / (mb * 1024 * 1024)
             color = ("danger" if share >= 100 else
                      "warn" if share >= 80 else "text")
             self.cards["limit"].show(f"{share:.0f}%", f"из {core.human(mb * 1024 * 1024)}",
@@ -595,13 +616,16 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
                 core.human(used), "задать лимит" + self.forecast_line(),
                 self.theme.c["text"])
         if self.mini:
-            self.mini.show(down, up, sent + received, self.top_now(),
-                           self.rate)
+            self.mini.show(
+                down, up, sent + received, self.top_now(), self.rate,
+                f"Лимит на день: {share_of_day:.0f}%" if mb else "")
         self.update_title(down, up)
         self.speed_chart.show(self.samples)
         alive = self.monitor.alive()
         text = "● Мониторинг идёт" if alive else "⚠ Мониторинг не работает"
         color = "accent" if alive else "danger"
+        if self.store.data.get("quiet"):
+            text += "\nТихий режим"
         if self.firewall_off and self.store.data["blocked"]:
             text += "\n⚠ Брандмауэр выключен"
             color = "danger"
@@ -611,7 +635,9 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
         self.status.config(text=text, foreground=self.theme.c[color])
 
     def forecast_line(self):
-        found = self.store.forecast()
+        clock = time.localtime()
+        found = self.store.forecast(
+            share=(clock.tm_hour * 3600 + clock.tm_min * 60) / 86400)
         if not found:
             return ""
         if found["runs_out"]:
@@ -679,6 +705,19 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
                 menu.add_command(
                     label=("✓ " if mark == value else "    ") + label,
                     command=lambda v=value: self.mark_auto(item, v))
+        menu.add_separator()
+        menu.add_command(
+            label=("✓ " if item in self.awaited else "")
+            + "Сообщить о конце загрузки",
+            command=lambda: self.toggle_await(item))
+        menu.add_command(label="Пометка…",
+                         command=lambda: self.edit_note(item))
+        menu.add_command(
+            label="Вернуть в список" if item in self.store.data.get("hidden", {})
+            else "Скрыть из списка",
+            command=lambda: self.toggle_hidden(item))
+        menu.add_command(label="Проверить файл…", command=self.check_file,
+                         state="normal" if self.known_paths(item) else "disabled")
         menu.add_command(label="Копировать сведения",
                          command=self.copy_details)
         menu.add_command(label="Копировать пути", command=self.copy_paths,
@@ -721,6 +760,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
                         and name not in self.store.data.get("pause", {})):
             return
         error = self.start_pause(name, minutes)
+        if not error:
+            self.log_event(f"Пауза на {minutes} мин: {name}")
         self.refresh()
         if error:
             messagebox.showerror("Не удалось заблокировать", error)
@@ -1012,6 +1053,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
             error = self.block(name)
             if name in self.store.data["blocked"]:
                 self.drop_retry(name)
+            if not error:
+                self.log_event(f"Заблокировано вручную: {name}")
             self.refresh()
             if error:
                 messagebox.showerror("Не удалось заблокировать", error)
@@ -1024,6 +1067,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
             self.auto_skip([name])
             self.skip_schedule([name])
             error = self.unblock(name)
+            if not error:
+                self.log_event(f"Разблокировано вручную: {name}")
             self.refresh()
             if error:
                 messagebox.showerror("Не удалось разблокировать", error)
@@ -1132,6 +1177,9 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
                 self.queue_retry(name)
 
     def alert(self, title, text):
+        self.log_event(f"{title}: {text}")
+        if self.store.data.get("quiet"):
+            return
         self.root.bell()
         if not (self.notice and self.notice.winfo_exists()):
             self.notice = Notice(self.root, self.theme)
@@ -1218,7 +1266,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
         for text, style, command in (
                 ("Проверить и выбрать лучший", "TButton", self.check_routes),
                 ("Подобрать MTU", "TButton", self.check_mtu),
-                ("Вернуть настройки", "TButton", self.restore)):
+                ("Вернуть настройки", "TButton", self.restore),
+                ("Монитор пинга", "TButton", self.show_ping)):
             ttk.Button(bar, text=text, style=style, command=command).pack(
                 side="left", padx=(0, px(8)))
         self.p2p_button = ttk.Button(frame, command=self.p2p)
@@ -1363,6 +1412,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
             self.store.add_outage(event[1], event[2])
             self.save()
             self.say(f"{clock}  связи не было {duration(event[2] - event[1])}.")
+            self.log_event(f"Связи не было {duration(event[2] - event[1])}")
 
     def show_outages(self):
         outages = self.store.data.get("outages", [])
@@ -1580,6 +1630,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish):
         except (tk.TclError, AttributeError):
             pass  # cosmetic: must never stop the exit below
         try:
+            self.close_more()
             self.end_auto()
             self.end_priority()
             self.monitor.stop()  # also delivers what is still buffered

@@ -18,6 +18,8 @@ from unittest import mock
 import auto
 import insight
 import core
+import journal
+import more
 import polish
 import etw
 import main
@@ -706,6 +708,7 @@ class Version14Tests(unittest.TestCase):
         app.stop_watch()
         try:
             app.root.after_cancel(app.after_id)
+            app.root.update_idletasks()  # or a later test reports them
             app.root.destroy()
         except tk.TclError:
             pass
@@ -1473,6 +1476,7 @@ class Version19Tests(unittest.TestCase):
     def destroy(self, app):
         try:
             app.root.after_cancel(app.after_id)
+            app.root.update_idletasks()  # or a later test reports them
             app.root.destroy()
         except tk.TclError:
             pass
@@ -1574,6 +1578,118 @@ class Version19Tests(unittest.TestCase):
             "page": [], "sort": [{}, 1], "period": {}, "history_days": [7],
             "geometry": 5, "mini": ["1", 2], "active_only": "yes"}})
         self.assertEqual(found["ui"], {})
+
+
+class Version110Tests(unittest.TestCase):
+    """Journal, quiet mode, notes, hidden programs, downloads, fixes."""
+
+    setUp = Version19Tests.setUp
+    open = Version19Tests.open
+    destroy = Version19Tests.destroy
+
+    def test_state_keeps_the_new_sections_and_drops_bad_values(self):
+        data = core.clean_state({
+            "events": [[1, "a"], [1], "x", [2, "y" * 999]],
+            "notes": {"a.exe": "my", "b.exe": "", "c.exe": 5},
+            "hidden": {"a.exe": True, "b.exe": 1}, "quiet": True})
+        self.assertEqual(data["events"], [[1, "a"]])
+        self.assertEqual(data["notes"], {"a.exe": "my"})
+        self.assertEqual(data["hidden"], {"a.exe": True})
+        self.assertTrue(data["quiet"])
+
+    def test_journal_is_short_and_newest_first(self):
+        data = {}
+        for i in range(core.KEEP_EVENTS + 5):
+            journal.add_event(data, i, f"event\n{i}")
+        self.assertEqual(len(data["events"]), core.KEEP_EVENTS)
+        self.assertTrue(journal.event_lines(data["events"])[0].endswith(
+            f"event {core.KEEP_EVENTS + 4}"))
+
+    def test_quiet_mode_only_writes_the_journal(self):
+        del self.app.alert
+        self.app.store.data["quiet"] = True
+        self.app.alert("Title", "text")
+        self.assertIsNone(self.app.notice)
+        self.assertEqual(core.Store(self.state).data["events"][0][1],
+                         "Title: text")
+
+    def test_finished_download(self):
+        watched = journal.DownloadWatch()
+        steps = [10 ** 6] * 10 + [0] * 40
+        self.assertEqual(sum(watched.feed(n, 1.0) for n in steps[:39]), 0)
+        self.assertTrue(watched.feed(0, 1.0))
+        burst = journal.DownloadWatch()
+        self.assertFalse(any(burst.feed(n, 1.0)
+                             for n in [10 ** 6] * 2 + [0] * 60))
+
+    def test_paused_program_has_not_finished(self):
+        self.app.toggle_await("a.exe")
+        self.app.awaited["a.exe"].busy = 10
+        self.app.store.data["blocked"] = {"a.exe": [self.program]}
+        with mock.patch.object(self.app.monitor, "alive", return_value=True):
+            for _ in range(60):
+                self.app.download_step(1.0)
+        self.assertIn("a.exe", self.app.awaited)
+        self.app.alert.assert_not_called()
+
+    def test_hidden_program_returns_for_a_search_or_a_block(self):
+        self.app.toggle_hidden("a.exe")
+        self.assertEqual(self.app.visible({"a.exe"}, ""), set())
+        self.assertEqual(self.app.visible({"a.exe"}, "a"), {"a.exe"})
+        self.app.store.data["blocked"] = {"a.exe": [self.program]}
+        self.assertEqual(self.app.visible({"a.exe"}, ""), {"a.exe"})
+
+    def test_note_is_shown_and_searched(self):
+        self.app.store.add("a.exe", 1, 1)
+        self.app.set_note("a.exe", "  browser   at work ")
+        self.app.search.set("at work")
+        self.assertEqual(self.app.tree.get_children(), ("a.exe",))
+        self.assertEqual(self.app.tree.set("a.exe", "note"), "✎ browser at work")
+
+    def test_forecast_of_a_day_that_has_just_begun(self):
+        store = core.Store(self.state)
+        for day in ("2026-04-01", "2026-04-02"):
+            store.add("a.exe", 0, 100, day)
+        store.add("a.exe", 0, 0, "2026-04-03")
+        self.assertEqual(store.forecast("2026-04-03", share=0)["total"], 3000)
+        self.assertLess(store.forecast("2026-04-03")["total"], 3000)
+
+    def test_average_ignores_the_unfinished_day(self):
+        rows = [("d1", 0, 100), ("d2", 0, 2)]
+        self.assertEqual(insight.stats(rows, unfinished="d2")[0], 100)
+        self.assertEqual(insight.stats(rows[1:], unfinished="d2")[0], 2)
+
+    def test_weekdays_and_file_hash(self):
+        store = core.Store(self.state)
+        for day, size in (("2026-01-05", 10), ("2026-01-12", 30),
+                          ("2026-01-13", 7)):
+            store.add("a.exe", 0, size, day)
+        found = journal.weekday_averages(store, "2026-01-13")
+        self.assertEqual(found[0], ("Пн", 20, 2))
+        self.assertEqual(found[1], ("Вт", 0, 0))
+        self.assertEqual(journal.file_sha256(self.program), "e3b0c44298fc1c14"
+                         "9afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+
+    def test_ipv6_port_default_can_be_read_back(self):
+        self.assertEqual(insight.split_address(
+            insight.join_address("::1", 443)), ("::1", 443))
+
+    def test_ping_monitor_stops_with_its_window(self):
+        with mock.patch.object(more.auto, "latency", return_value=12.0):
+            self.app.show_ping()
+            stop = self.app.ping_stop
+            self.app.ping_window.destroy()
+            self.app.root.update()
+        self.assertTrue(stop.is_set())
+
+    def test_new_windows_open_and_survive_a_theme_change(self):
+        self.app.log_event("something")
+        self.app.show_journal()
+        self.app.show_weekdays()
+        self.app.toggle_theme()
+        self.assertIsNone(self.app.journal_window)
+        self.app.show_journal()
+        self.assertIn("something", self.app.journal_text.get("1.0", "end"))
 
 
 if __name__ == "__main__":

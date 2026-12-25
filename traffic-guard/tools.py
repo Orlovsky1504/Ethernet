@@ -9,7 +9,8 @@ import core
 
 BACKUP_MARK = "trafficguard_backup"
 BACKUP_KEYS = ("limits", "total_limit", "month_limit", "auto_rules",
-               "schedules", "notify_new", "speed_bits", "upload_alert")
+               "schedules", "notify_new", "speed_bits", "upload_alert",
+               "notes", "hidden", "quiet")
 
 
 def parse_range(text):

@@ -193,6 +193,9 @@ class Extras:
         info = "\n".join(paths) or "Путь к программе неизвестен."
         if rule:
             info += f"\nРасписание: сеть закрыта {tools.range_text(rule)}"
+        publisher = self.publisher_line(paths[-1]) if paths else ""
+        if publisher:
+            info += "\n" + publisher
         ttk.Label(box, text=info, style="Muted.TLabel", justify="left",
                   wraplength=px(580)).pack(anchor="w", pady=(px(4), px(8)))
         chart = DaysChart(box, self.theme, 160)
@@ -238,8 +241,9 @@ class Extras:
                     pid = item[4]
                     if pid not in mine:
                         path = winnet.process_path(pid)
-                        mine[pid] = bool(path) and os.path.basename(
-                            path).lower() == name
+                        # PID 4 is the Windows kernel; it has no file.
+                        mine[pid] = (os.path.basename(path).lower() == name
+                                     if path else pid == 4 and name == "system")
                     if mine[pid]:
                         found.append(item)
                 lines = tools.connection_lines(found) or [
@@ -366,7 +370,7 @@ class Extras:
                 if error:
                     errors.append(f"{name}: {error}")
         data["notify_new"] = settings.get("notify_new", False)
-        for key in ("upload_alert", "speed_bits"):
+        for key in ("upload_alert", "speed_bits", "notes", "hidden", "quiet"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
         self.save()
@@ -381,9 +385,18 @@ class Extras:
         for key, label, command in (
                 ("speed_bits", "Скорость в Мбит/с", self.toggle_bits),
                 ("upload_alert", "Предупреждать о большой отдаче",
-                 self.toggle_upload_alert)):
+                 self.toggle_upload_alert),
+                ("quiet", "Тихий режим (только в журнал)", self.toggle_quiet)):
             mark = "✓ " if self.store.data.get(key) else "    "
             menu.add_command(label=mark + label, command=command)
+        menu.add_separator()
+        hidden = len(self.store.data.get("hidden", {}))
+        menu.add_checkbutton(
+            label=f"Показать скрытые программы ({hidden})",
+            variable=self.show_hidden, command=self.refresh,
+            state="normal" if hidden else "disabled")
+        menu.add_command(label="Вернуть все скрытые", command=self.unhide_all,
+                         state="normal" if hidden else "disabled")
         menu.add_separator()
         menu.add_command(label="Горячие клавиши (F1)", command=self.show_help)
         button = self.settings_button

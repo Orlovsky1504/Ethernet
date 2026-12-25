@@ -1,5 +1,6 @@
 """Tools added in 1.8: periods of the table, history by day and hour, ping of
 a chosen server, upload test, download calculator and copy of a summary."""
+import datetime
 import socket
 import time
 import tkinter as tk
@@ -120,14 +121,18 @@ class Features:
         self.days_chart.show(rows)
 
         text = f"Всего: {core.human(sum(s + r for _, s, r in rows))}"
-        found = insight.stats(rows)
+        found = insight.stats(rows, unfinished=core.today())
         if found:
             average, (date, size) = found
             text += (f"   ·   в среднем {core.human(average)} в день   ·   "
                      f"максимум {core.human(size)} ({date[8:]}.{date[5:7]})")
-        change = insight.compare(self.store, self.history_days)
+        # Full days only: a morning against a whole day always looks smaller.
+        yesterday = (datetime.date.today()
+                     - datetime.timedelta(days=1)).isoformat()
+        change = insight.compare(self.store, self.history_days, yesterday)
         if change is not None:
-            text += f"   ·   {change:+d}% к прошлым {self.history_days} дн."
+            text += (f"   ·   {change:+d}% к предыдущим {self.history_days} дн. "
+                     "(без сегодня)")
         self.period_total.config(text=text)
 
         shown = day or core.today()

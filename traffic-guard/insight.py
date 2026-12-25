@@ -63,17 +63,20 @@ def daily_allowance(store, day=None):
     return max(rule["mb"] * 1024 * 1024 - before, 0) // days_left(rule["day"], day)
 
 
-def stats(history):
+def stats(history, unfinished=None):
     """(average a day, (date, bytes) of the largest day) or None.
 
-    Days before the first recorded one are not counted into the average.
+    Days before the first recorded one are not counted into the average, and
+    neither is the unfinished day if there are others.
     """
     sizes = [(date, sent + received) for date, sent, received in history]
     while sizes and not sizes[0][1]:
         del sizes[0]
     if not sizes:
         return None
-    return (sum(s for _, s in sizes) // len(sizes),
+    full = [s for date, s in sizes if date != unfinished]
+    full = full or [s for _, s in sizes]
+    return (sum(full) // len(full),
             max(sizes, key=lambda item: item[1]))
 
 
@@ -164,6 +167,11 @@ def split_address(text):
     if digits.isascii() and digits.isdigit() and 0 < int(digits) < 65536:
         port = int(digits)
     return host.strip(), port
+
+
+def join_address(host, port):
+    """The opposite of split_address: an IPv6 address needs brackets."""
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
 def parse_trace(text):

@@ -41,6 +41,9 @@ netsh_state = winnet.run([winnet.system_exe("netsh.exe"), "advfirewall", "show",
 check(len(winnet.firewall_off()) == netsh_state.split().count("OFF"),
       f"firewall state matches netsh ({winnet.firewall_off()})")
 check(winnet.process_path(os.getpid()), "process path")
+info = winnet.file_info(winnet.process_path(os.getpid()))
+check(info.get("CompanyName") and info.get("FileDescription"),
+      f"properties of a program file ({info})")
 
 found = winnet.adapters()
 check(found, "adapter with a gateway")
@@ -110,6 +113,21 @@ with tempfile.TemporaryDirectory() as folder:
         app.toggle_theme()
         root.update()
         check(not errors, f"all pages and both themes ({errors})")
+        app.log_event("smoke")
+        app.show_journal()
+        app.show_weekdays()
+        app.show_ping()
+        end = time.monotonic() + 4
+        while time.monotonic() < end:
+            root.update()
+            time.sleep(0.05)
+        check(len(app.ping_times) > 0, "ping monitor receives results")
+        app.ping_window.destroy()
+        app.journal_window.destroy()
+        app.week_window.destroy()
+        root.update()
+        check(app.ping_stop is None and not errors,
+              f"journal, weekdays and ping monitor ({errors})")
         app.show_mini()
         root.update()
         check(app.mini and root.state() == "withdrawn", "mini window")

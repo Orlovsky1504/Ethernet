@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
@@ -17,6 +17,9 @@ MONTH = "*month*"  # key of the monthly limit in "alerted" and "warned"
 KEEP_DAYS = 62  # a billing month is never longer than what is stored
 KEEP_SPEED_TESTS = 20
 KEEP_OUTAGES = 200
+KEEP_EVENTS = 200
+EVENT_LENGTH = 300
+NOTE_LENGTH = 100
 FORECAST_DAYS = 3  # fewer days of data say too little about the rest
 WARN_SHARE = 0.8
 
@@ -94,7 +97,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "speed_tests", "outages", "priority", "priority_blocked", "nla_before",
          "auto_limit", "auto_held", "auto_rules", "do_before", "schedules",
          "schedule_done", "notify_new", "hours", "upload_tests", "ping_host",
-         "speed_bits", "upload_alert", "ui")
+         "speed_bits", "upload_alert", "ui", "events", "notes", "hidden",
+         "quiet")
 
 
 def _count(value, high=2 ** 63):
@@ -125,6 +129,12 @@ def _outage(item):
     """[unix time of the loss, unix time of the return]"""
     return (isinstance(item, list) and len(item) == 2
             and all(_count(t, 2 ** 33) for t in item) and item[0] <= item[1])
+
+
+def _event(item):
+    """[unix time, text]"""
+    return (isinstance(item, list) and len(item) == 2 and _count(item[0], 2 ** 33)
+            and isinstance(item[1], str) and len(item[1]) <= EVENT_LENGTH)
 
 
 def _window(value):
@@ -224,6 +234,8 @@ def clean_state(loaded):
             ("auto_rules", lambda _, m: m in ("bg", "keep")),
             ("schedules", lambda _, w: _window(w)),
             ("schedule_done", lambda _, s: isinstance(s, str)),
+            ("notes", lambda _, s: isinstance(s, str) and 0 < len(s) <= NOTE_LENGTH),
+            ("hidden", lambda _, h: h is True),
             ("mtu", lambda _, m: _count(m))):
         if key in loaded:
             data[key] = section(key, keep)
@@ -246,11 +258,11 @@ def clean_state(loaded):
     if isinstance(loaded.get("ui"), dict):
         data["ui"] = _layout(loaded["ui"])
     for key in ("autostart", "watch", "auto_limit", "notify_new",
-                "speed_bits", "upload_alert"):
+                "speed_bits", "upload_alert", "quiet"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
     for key, keep in (("speed_tests", _speed_test), ("outages", _outage),
-                      ("upload_tests", _speed_test)):
+                      ("upload_tests", _speed_test), ("events", _event)):
         if isinstance(loaded.get(key), list):
             data[key] = [item for item in loaded[key] if keep(item)]
     if loaded.get("theme") in ("dark", "light"):
@@ -442,8 +454,11 @@ class Store:
                     result.append((key, mb))
         return result
 
-    def forecast(self, day=None):
+    def forecast(self, day=None, share=1.0):
         """Expected use of the billing month at the pace seen so far.
+
+        share: how much of the day has passed. Without it the first minutes
+        of a day would count as a whole quiet day.
 
         {"total": bytes at the end of the period, "runs_out": date on which
         the monthly limit will be reached or None}, or None if there is not
@@ -462,14 +477,14 @@ class Store:
         if days < FORECAST_DAYS:
             return None
         used = self.month_used(day)
-        pace = used / days
+        pace = used / (days - 1 + share)
         # No period is longer than 31 days, so 32 days on is in the next one.
         following = period_start(
             rule["day"],
             (datetime.date.fromisoformat(start)
              + datetime.timedelta(days=32)).isoformat())
         left = (datetime.date.fromisoformat(following) - now).days - 1
-        total = int(used + pace * left)
+        total = int(used + pace * (left + 1 - share))
         runs_out = None
         limit = rule["mb"] * 1024 * 1024
         if limit and pace and used < limit <= total:
@@ -496,7 +511,9 @@ class Store:
         """Forget paths of programs that nothing refers to any more."""
         used = (set(self.data["blocked"]) | set(self.data["limits"])
                 | set(self.data.get("auto_rules", {}))
-                | set(self.data.get("schedules", {})) | self._priority_name())
+                | set(self.data.get("schedules", {})) | self._priority_name()
+                | set(self.data.get("notes", {}))
+                | set(self.data.get("hidden", {})))
         for apps in self.data["days"].values():
             used.update(apps)
         paths = self.data.get("paths", {})
