@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
@@ -93,7 +93,7 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "month_limit", "pause", "warned", "autostart", "retry", "watch",
          "speed_tests", "outages", "priority", "priority_blocked", "nla_before",
          "auto_limit", "auto_held", "auto_rules", "do_before", "schedules",
-         "schedule_done", "notify_new")
+         "schedule_done", "notify_new", "hours", "upload_tests", "ping_host")
 
 
 def _count(value, high=2 ** 63):
@@ -183,6 +183,12 @@ def clean_state(loaded):
                     section("blocked", lambda _, p: _texts(p)).items()},
         "alerted": section("alerted", lambda _, d: isinstance(d, str)),
     }
+    if "hours" in loaded:
+        data["hours"] = section("hours", lambda k, v: (
+            _is_date(k) and isinstance(v, list) and len(v) == 24
+            and all(map(_count, v))))
+    if isinstance(loaded.get("ping_host"), str):
+        data["ping_host"] = loaded["ping_host"]
     for key, keep in (
             ("paths", lambda _, p: isinstance(p, list)),
             ("auto_blocked", lambda _, d: _is_date(d)),
@@ -217,7 +223,8 @@ def clean_state(loaded):
     for key in ("autostart", "watch", "auto_limit", "notify_new"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
-    for key, keep in (("speed_tests", _speed_test), ("outages", _outage)):
+    for key, keep in (("speed_tests", _speed_test), ("outages", _outage),
+                      ("upload_tests", _speed_test)):
         if isinstance(loaded.get(key), list):
             data[key] = [item for item in loaded[key] if keep(item)]
     if loaded.get("theme") in ("dark", "light"):
@@ -265,8 +272,12 @@ class Store:
             name = f"{stamp}-{number}"
         return name
 
-    def add(self, name, sent, received, day=None):
-        apps = self.data["days"].setdefault(day or today(), {})
+    def add(self, name, sent, received, day=None, hour=None):
+        day = day or today()
+        if hour is not None:
+            hours = self.data.setdefault("hours", {})
+            hours.setdefault(day, [0] * 24)[hour] += sent + received
+        apps = self.data["days"].setdefault(day, {})
         item = apps.setdefault(name, [0, 0])
         item[0] += sent
         item[1] += received
@@ -445,6 +456,11 @@ class Store:
         tests.append([int(when), round(mbit, 1), server])
         del tests[:-KEEP_SPEED_TESTS]
 
+    def add_upload_test(self, when, mbit, server):
+        tests = self.data.setdefault("upload_tests", [])
+        tests.append([int(when), round(mbit, 1), server])
+        del tests[:-KEEP_SPEED_TESTS]
+
     def add_outage(self, start, end):
         outages = self.data.setdefault("outages", [])
         outages.append([int(start), int(max(start, end))])
@@ -477,6 +493,9 @@ class Store:
         days = self.data["days"]
         for old in sorted(days)[:-KEEP_DAYS]:
             del days[old]
+        hours = self.data.get("hours", {})
+        for old in set(hours) - set(days):
+            del hours[old]
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         with open(self.path + ".tmp", "w", encoding="utf-8") as f:
             # ASCII output: NTFS allows names that UTF-8 cannot encode.

@@ -11,6 +11,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import core
+import insight
 import speed
 import tools
 import update
@@ -20,10 +21,11 @@ import wlan
 from auto import AutoLimit
 from etw import TrafficMonitor
 from extras import Extras
+from features import Features
 from priority import Priority
 from theme import Theme
-from widgets import (Card, DaysChart, MiniWindow, Notice, SpeedChart,
-                     TopChart)
+from widgets import (Card, DaysChart, HoursChart, MiniWindow, Notice,
+                     SpeedChart, TopChart)
 
 TARGETS = ("1.1.1.1", "8.8.8.8", "77.88.8.8")
 PAUSES = ((15, "15 минут"), (60, "1 час"), (180, "3 часа"))
@@ -39,7 +41,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(AutoLimit, Priority, Extras):
+class App(AutoLimit, Priority, Extras, Features):
     def __init__(self, root, data_path=DATA):
         self.root = root
         self.store = core.Store(data_path)
@@ -70,9 +72,10 @@ class App(AutoLimit, Priority, Extras):
         self.init_priority()
         self.init_auto()
         self.init_extras()
+        self.init_features()
         self.save_failed = False
 
-        self.samples = collections.deque(maxlen=SpeedChart.POINTS)
+        self.samples = collections.deque(maxlen=SpeedChart.LONGEST)
         self.log_lines = []
         self.page = "traffic"
         self.sort = ("today", True)  # column, descending
@@ -103,6 +106,9 @@ class App(AutoLimit, Priority, Extras):
         # Cyrillic_a is the same key with the Russian layout.
         for key in ("<Control-f>", "<Control-Cyrillic_a>"):
             root.bind(key, lambda _: self.focus_search())
+        for number, page in enumerate(("traffic", "history", "route"), 1):
+            root.bind(f"<Control-Key-{number}>",
+                      lambda _, p=page: self.show_page(p))
         if self.store.data.get("watch"):
             self.start_watch()
         if os.name == "nt" and self.store.data.get("autostart"):
@@ -189,8 +195,7 @@ class App(AutoLimit, Priority, Extras):
 
     def build_traffic(self, frame):
         px = self.theme.px
-        self.heading(frame, "Трафик сегодня",
-                     "Учёт идёт, пока программа открыта. Содержимое пакетов не читается.")
+        self.build_traffic_header(frame)
         cards = ttk.Frame(frame)
         cards.pack(fill="x")
         self.cards = {}
@@ -208,8 +213,9 @@ class App(AutoLimit, Priority, Extras):
                 widget.bind("<Button-1>", lambda _, run=command: run())
                 widget.configure(cursor="hand2")
 
-        self.speed_chart = SpeedChart(frame, self.theme, 100)
+        self.speed_chart = SpeedChart(frame, self.theme, 84)
         self.speed_chart.pack(fill="x", pady=px(10))
+        self.bind_speed_chart()
 
         bar = ttk.Frame(frame)
         bar.pack(fill="x", pady=(0, px(8)))
@@ -247,10 +253,10 @@ class App(AutoLimit, Priority, Extras):
         self.build_priority_bar(frame)
         self.build_auto_bar(frame)
         self.actions.append(self.priority_button)
-        self.columns = (("app", "Программа", 190), ("speed", "Сейчас", 90),
-                        ("down", "Скачано", 85), ("up", "Отдано", 85),
-                        ("today", "Всего", 85), ("limit", "Лимит", 80),
-                        ("note", "Примечание", 230))
+        self.columns = (("app", "Программа", 160), ("speed", "Сейчас", 85),
+                        ("down", "Скачано", 80), ("up", "Отдано", 80),
+                        ("today", "Всего", 80), ("limit", "Лимит", 75),
+                        ("note", "Примечание", 180))
         self.tree = ttk.Treeview(holder, show="headings", height=4,
                                  selectmode="browse",
                                  columns=[c[0] for c in self.columns])
@@ -280,18 +286,24 @@ class App(AutoLimit, Priority, Extras):
         for days, title in ((7, "7 дней"), (30, "30 дней"),
                             (core.KEEP_DAYS, f"{core.KEEP_DAYS} дня")):
             self.period[days] = ttk.Button(
-                bar, text=title,
+                bar, text=title, width=0,
                 command=lambda d=days: self.set_period(d))
             self.period[days].pack(side="left", padx=(0, px(8)))
         ttk.Button(bar, text="Экспорт в CSV…",
                    command=self.export).pack(side="right")
         ttk.Button(bar, text="Отчёт…", command=self.export_report).pack(
             side="right", padx=(0, px(8)))
-        self.period_total = ttk.Label(bar, style="Muted.TLabel")
-        self.period_total.pack(side="left", padx=px(8))
-        self.days_chart = DaysChart(frame, self.theme, 200)
-        self.days_chart.pack(fill="x", pady=(0, px(10)))
-        self.top_chart = TopChart(frame, self.theme, 220)
+        ttk.Button(bar, text="Сводка в буфер",
+                   command=self.copy_summary).pack(
+                       side="right", padx=(0, px(8)))
+        self.period_total = ttk.Label(frame, style="Muted.TLabel")
+        self.period_total.pack(anchor="w", pady=(0, px(6)))
+        self.days_chart = DaysChart(frame, self.theme, 160)
+        self.days_chart.pack(fill="x", pady=(0, px(8)))
+        self.days_chart.on_pick = self.pick_day
+        self.hours_chart = HoursChart(frame, self.theme, 90)
+        self.hours_chart.pack(fill="x", pady=(0, px(8)))
+        self.top_chart = TopChart(frame, self.theme, 160)
         self.top_chart.pack(fill="both", expand=True)
 
     def set_period(self, days):
@@ -302,11 +314,7 @@ class App(AutoLimit, Priority, Extras):
         for days, button in self.period.items():
             button.config(style="Accent.TButton" if days == self.history_days
                           else "TButton")
-        rows = self.store.history(self.history_days)
-        self.days_chart.show(rows)
-        self.top_chart.show(self.store.top_apps(self.history_days, 8))
-        self.period_total.config(
-            text=f"Всего за период: {core.human(sum(s + r for _, s, r in rows))}")
+        self.show_history_data()
 
     def name_of(self, pid):
         cached = self.pids.get(pid)
@@ -349,9 +357,10 @@ class App(AutoLimit, Priority, Extras):
         """
         current, down, up = {}, 0, 0
         self.flows = {}
+        hour = time.localtime().tm_hour
         for pid, (sent, received) in self.monitor.drain().items():
             name = self.name_of(pid)
-            self.store.add(name, sent, received)
+            self.store.add(name, sent, received, hour=hour)
             current[name] = current.get(name, 0) + sent + received
             flow = self.flows.get(name, (0, 0))
             self.flows[name] = (flow[0] + sent, flow[1] + received)
@@ -443,9 +452,14 @@ class App(AutoLimit, Priority, Extras):
             return []
         return [p for p in self.known_paths(name) if p not in blocked]
 
-    def row(self, name):
-        """(values by column, sort keys by column, tag)."""
-        sent, received = self.store.usage().get(name, (0, 0))
+    def row(self, name, usage=None):
+        """(values by column, sort keys by column, tag).
+
+        usage: traffic of the chosen period, today's if not given.
+        """
+        today_sent, today_received = self.store.usage().get(name, (0, 0))
+        sent, received = (self.store.usage() if usage is None
+                          else usage).get(name, (0, 0))
         rule = self.store.data["limits"].get(name)
         speed = self.speed.get(name, 0)
         note, tag = core.HINTS.get(name, ""), ""
@@ -467,7 +481,8 @@ class App(AutoLimit, Priority, Extras):
                 note, tag = "Блокировка неполная: появился новый путь", "warn"
         elif self.store.limit_reached(name):
             note, tag = "Лимит превышен", "warn"
-        elif not note and sent > 50 * 1024 * 1024 and sent > 2 * received:
+        elif (not note and today_sent > 50 * 1024 * 1024
+              and today_sent > 2 * today_received):
             note, tag = "Много отдаёт — проверьте, нужно ли", "warn"
         window = self.store.data.get("schedules", {}).get(name)
         if window and not tag and name not in self.store.data["blocked"]:
@@ -496,7 +511,8 @@ class App(AutoLimit, Priority, Extras):
             mark = (" ▼" if descending else " ▲") if key == column else ""
             self.tree.heading(key, text=title + mark)
         query = self.search.get().strip().lower()
-        rows = {n: self.row(n) for n in self.store.names() if query in n.lower()}
+        usage, names = self.shown_programs()
+        rows = {n: self.row(n, usage) for n in names if query in n.lower()}
         ordered = sorted(sorted(rows), key=lambda n: rows[n][1][column],
                          reverse=descending)
         for item in self.tree.get_children():
@@ -513,7 +529,8 @@ class App(AutoLimit, Priority, Extras):
         if rows:
             self.empty.place_forget()
         else:
-            self.empty.config(text="Ничего не найдено." if query else
+            filtered = query or self.period_key != "today" or self.active_only.get()
+            self.empty.config(text="Ничего не найдено." if filtered else
                               "Пока тихо: программы появятся, как только выйдут в сеть.")
             self.empty.place(relx=0.5, rely=0.55, anchor="center")
         self.update_actions()
@@ -525,9 +542,14 @@ class App(AutoLimit, Priority, Extras):
         sent, received = self.store.totals()
         down, up = self.samples[-1] if self.samples else (0, 0)
         blocked = len(self.store.data["blocked"])
-        self.cards["down"].show(core.human(received), "за сегодня",
+        before_sent, before_received = self.store.totals(
+            insight.period_dates("yesterday")[0])
+        self.cards["down"].show(core.human(received),
+                                f"вчера {core.human(before_received)}",
                                 self.theme.c["down"])
-        self.cards["up"].show(core.human(sent), "за сегодня", self.theme.c["up"])
+        self.cards["up"].show(core.human(sent),
+                              f"вчера {core.human(before_sent)}",
+                              self.theme.c["up"])
         self.cards["speed"].show(core.human(down + up) + "/с",
                                  f"блокировок: {blocked}")
         mb = self.store.data.get("total_limit")
@@ -548,13 +570,15 @@ class App(AutoLimit, Priority, Extras):
             self.cards["month"].show(
                 core.human(used),
                 f"{share:.0f}% из {core.human(month['mb'] * 1024 * 1024)}"
-                + self.forecast_line(), self.theme.c[color])
+                + self.forecast_line() + self.allowance_line(),
+                self.theme.c[color])
         else:
             self.cards["month"].show(
                 core.human(used), "задать лимит" + self.forecast_line(),
                 self.theme.c["text"])
         if self.mini:
-            self.mini.show(down, up, sent + received)
+            self.mini.show(down, up, sent + received, self.top_now())
+        self.update_title(down, up)
         self.speed_chart.show(self.samples)
         alive = self.monitor.alive()
         text = "● Мониторинг идёт" if alive else "⚠ Мониторинг не работает"
@@ -1139,10 +1163,17 @@ class App(AutoLimit, Priority, Extras):
         tools.pack(fill="x", pady=(px(12), 0))
         for text, style, command in (
                 ("Тест скорости", "Accent.TButton", self.speed_test),
-                ("Связь с роутером", "TButton", self.check_link),
+                ("Тест отдачи", "TButton", self.upload_test),
                 ("История замеров", "TButton", self.show_speed_tests),
-                ("Почему нет интернета?", "TButton", self.diagnose)):
+                ("Сколько качать?", "TButton", self.calculator)):
             ttk.Button(tools, text=text, style=style, command=command).pack(
+                side="left", padx=(0, px(8)))
+        checks = ttk.Frame(frame)
+        checks.pack(fill="x", pady=(px(8), 0))
+        for text, command in (("Связь с роутером", self.check_link),
+                              ("Почему нет интернета?", self.diagnose),
+                              ("Пинг сервера…", self.ping_server)):
+            ttk.Button(checks, text=text, command=command).pack(
                 side="left", padx=(0, px(8)))
         bar = ttk.Frame(frame)
         bar.pack(fill="x", pady=(px(8), 0))
@@ -1153,6 +1184,10 @@ class App(AutoLimit, Priority, Extras):
         self.update_watch_button()
         ttk.Button(watching, text="Журнал обрывов",
                    command=self.show_outages).pack(side="left")
+        ttk.Button(watching, text="Сохранить журнал…",
+                   command=self.save_log).pack(side="left", padx=(px(8), 0))
+        ttk.Button(watching, text="Очистить",
+                   command=self.clear_log).pack(side="left", padx=(px(8), 0))
         for text, style, command in (
                 ("Проверить и выбрать лучший", "TButton", self.check_routes),
                 ("Подобрать MTU", "TButton", self.check_mtu),
@@ -1237,14 +1272,16 @@ class App(AutoLimit, Priority, Extras):
                      f"{sum(earlier) / len(earlier):.1f} Мбит/с.")
 
     def show_speed_tests(self):
-        tests = self.store.data.get("speed_tests", [])
-        if not tests:
+        found = [(title, self.store.data[key]) for key, title in (
+            ("speed_tests", "Замеры загрузки:"),
+            ("upload_tests", "Замеры отдачи:")) if self.store.data.get(key)]
+        if not found:
             self.say("Замеров ещё не было.")
-            return
-        self.say("Замеры скорости:")
-        for when, mbit, server in tests:
-            stamp = time.strftime("%d.%m %H:%M", time.localtime(when))
-            self.say(f"  {stamp}  {mbit:.1f} Мбит/с, {server}")
+        for title, tests in found:
+            self.say(title)
+            for when, mbit, server in tests:
+                stamp = time.strftime("%d.%m %H:%M", time.localtime(when))
+                self.say(f"  {stamp}  {mbit:.1f} Мбит/с, {server}")
 
     # ----- connection watcher -------------------------------------------
     def update_watch_button(self):
@@ -1486,19 +1523,25 @@ class App(AutoLimit, Priority, Extras):
         except OSError:
             self.save_failed = True  # shown in the status line
 
+    def stop_tick(self):
+        if self.after_id:
+            self.root.after_cancel(self.after_id)
+
     def close(self):
         pauses = list(self.store.data.get("pause", {}))
         if pauses and messagebox.askyesno(
                 "Паузы", "Снять паузы перед выходом?\nИначе программы останутся "
                 "заблокированы до следующего запуска TrafficGuard."):
+            # No tick while unblocking: an error box would let the schedule
+            # pause a program again.
+            self.stop_tick()
             for name in pauses:
                 # The schedule pauses it again after the next start.
                 self.store.data.get("schedule_done", {}).pop(name, None)
                 error = self.unblock(name)
                 if error:
                     messagebox.showerror("Не удалось разблокировать", error)
-        if self.after_id:
-            self.root.after_cancel(self.after_id)
+        self.stop_tick()
         try:
             self.end_auto()
             self.end_priority()

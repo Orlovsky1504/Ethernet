@@ -16,6 +16,7 @@ import unittest
 from unittest import mock
 
 import auto
+import insight
 import core
 import etw
 import main
@@ -1303,6 +1304,142 @@ class Version17Tests(Version14Tests):
             self.assertTrue(self.app.details.winfo_exists())
             self.app.close_details()
         self.assertIsNone(self.app.details)
+
+
+class Version18Tests(unittest.TestCase):
+    setUp = Version14Tests.setUp
+    open = Version14Tests.open
+    destroy = Version14Tests.destroy
+
+    def test_periods(self):
+        self.assertEqual(insight.period_dates("yesterday", day="2026-03-01"),
+                         ["2026-02-28"])
+        self.assertEqual(len(insight.period_dates("week", day="2026-03-01")), 7)
+        dates = insight.period_dates("billing", 25, "2026-03-01")
+        self.assertEqual((dates[0], dates[-1]), ("2026-02-25", "2026-03-01"))
+
+    def test_table_shows_the_chosen_period(self):
+        yesterday = insight.period_dates("yesterday")[0]
+        self.app.store.add("old.exe", 10, 20, day=yesterday)
+        self.app.store.add("a.exe", 1, 1)
+        self.app.refresh()
+        self.assertNotIn("old.exe", self.app.tree.get_children())
+        self.app.set_view("week")
+        self.assertIn("old.exe", self.app.tree.get_children())
+        self.assertIn("7 дней", self.app.traffic_title.cget("text"))
+        self.app.active_only.set(True)
+        self.app.speed = {"a.exe": 5000}
+        self.app.refresh()
+        self.assertEqual(self.app.tree.get_children(), ("a.exe",))
+
+    def test_daily_allowance_counts_from_the_morning(self):
+        store = self.app.store
+        store.set_month_limit(3100, 1)
+        store.add("a.exe", 0, 100 * 1024 * 1024, day="2026-03-10")
+        store.add("a.exe", 0, 5 * 1024 * 1024, day="2026-03-11")
+        self.assertEqual(insight.days_left(1, "2026-03-11"), 21)
+        self.assertEqual(insight.daily_allowance(store, "2026-03-11"),
+                         3000 * 1024 * 1024 // 21)
+        store.set_month_limit(1, 1)
+        self.assertEqual(insight.daily_allowance(store, "2026-03-11"), 0)
+        store.set_month_limit(0, 1)
+        self.assertIsNone(insight.daily_allowance(store, "2026-03-11"))
+
+    def test_hours_are_stored_cleaned_and_pruned(self):
+        store = self.app.store
+        store.add("a.exe", 3, 4, hour=23)
+        store.add("a.exe", 1, 1, day="2000-01-01", hour=0)
+        self.assertEqual(store.data["hours"][core.today()][23], 7)
+        del store.data["days"]["2000-01-01"]
+        store.save()
+        self.assertEqual(list(core.Store(self.state).data["hours"]),
+                         [core.today()])
+        bad = {"2026-01-01": [1] * 23, "x": [0] * 24, "2026-01-02": [0] * 24}
+        self.assertEqual(list(core.clean_state({"hours": bad})["hours"]),
+                         ["2026-01-02"])
+
+    def test_history_day_can_be_picked_and_released(self):
+        self.app.store.add("a.exe", 5, 5, hour=1)
+        self.app.show_page("history")
+        self.app.pick_day(core.today())
+        self.assertIn("Программы за", self.app.top_chart.title)
+        self.assertEqual(self.app.hours_chart.data[1], 10)
+        self.app.pick_day(core.today())
+        self.assertIsNone(self.app.picked_day)
+
+    def test_stats_skip_days_before_the_first_record(self):
+        rows = [("d1", 0, 0), ("d2", 1, 3), ("d3", 0, 0)]
+        self.assertEqual(insight.stats(rows), (2, ("d2", 4)))
+        self.assertIsNone(insight.stats([("d1", 0, 0)]))
+
+    def test_ping_and_download_time(self):
+        found = insight.ping_stats([10, None, 20, 20])
+        self.assertEqual((found["min"], found["max"], found["loss"],
+                          found["jitter"]), (10, 20, 25, 5))
+        self.assertIsNone(insight.ping_stats([None]))
+        self.assertIn("Плохо", insight.ping_verdict(found))
+        self.assertAlmostEqual(insight.transfer_seconds(1, 8), 1073.741824)
+
+    def test_summary(self):
+        self.app.store.add("a.exe", 1024, 2048)
+        text = insight.summary(self.app.store)
+        self.assertIn("3.0 КБ", text)
+        self.assertIn("a.exe", text)
+
+    def test_graph_range_cycles(self):
+        for points in (300, 900, 60):
+            self.app.next_range()
+            self.assertEqual(self.app.speed_chart.POINTS, points)
+
+    def test_upload_tests_do_not_count_as_download_capacity(self):
+        self.app.upload_done({"mbit": 5.0, "server": "x", "bytes": 1})
+        self.assertNotIn("speed_tests", self.app.store.data)
+        self.assertEqual(len(self.app.store.data["upload_tests"]), 1)
+
+    def test_upload_measurement(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/"
+        with mock.patch("urllib.request.getproxies", return_value={}):
+            found = speed.measure_upload(("local", url), 2, 1, 8 * 1024 * 1024)
+        self.assertGreater(found["mbit"], 0)
+        self.assertLessEqual(found["bytes"], 8 * 1024 * 1024)
+
+    def test_translated_listening_state_is_still_a_port(self):
+        lines = tools.connection_lines(
+            [("TCP", "0.0.0.0:80", "0.0.0.0:0", "ABH?REN", 4)])
+        self.assertEqual(lines, ["TCP  открытый порт 80"])
+
+    def test_nothing_is_paused_again_while_exiting(self):
+        self.app.store.data["pause"] = {"a.exe": 2 ** 32}
+        self.app.store.data["blocked"] = {"a.exe": [self.program]}
+        pending = []
+
+        def failed(*_):
+            pending.extend(self.app.root.tk.call("after", "info"))
+            self.assertNotIn(self.app.after_id, pending)
+
+        with mock.patch.object(main.messagebox, "askyesno", return_value=True), \
+                mock.patch.object(main.messagebox, "showerror", side_effect=failed), \
+                mock.patch.object(main.winnet, "unblock",
+                                  side_effect=OSError("no")), \
+                mock.patch.object(self.app, "end_auto"), \
+                mock.patch.object(self.app, "end_priority"), \
+                mock.patch.object(self.app.monitor, "stop"), \
+                mock.patch.object(self.app.root, "destroy"):
+            self.app.close()
 
 
 if __name__ == "__main__":
