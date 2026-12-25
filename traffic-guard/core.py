@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
@@ -98,7 +98,7 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "auto_limit", "auto_held", "auto_rules", "do_before", "schedules",
          "schedule_done", "notify_new", "hours", "upload_tests", "ping_host",
          "speed_bits", "upload_alert", "ui", "events", "notes", "hidden",
-         "quiet")
+         "quiet", "daily_digest", "digest_day")
 
 
 def _count(value, high=2 ** 63):
@@ -151,6 +151,7 @@ def _layout(ui):
 
     checks = {
         "page": one_of("traffic", "history", "route"),
+        "filter": one_of("all", "background", "blocked", "limited", "noted"),
         "period": one_of("today", "yesterday", "week", "days30", "billing"),
         "history_days": lambda v: _count(v) and v in (7, 30, KEEP_DAYS),
         "sort": lambda v: (isinstance(v, list) and len(v) == 2
@@ -258,13 +259,15 @@ def clean_state(loaded):
     if isinstance(loaded.get("ui"), dict):
         data["ui"] = _layout(loaded["ui"])
     for key in ("autostart", "watch", "auto_limit", "notify_new",
-                "speed_bits", "upload_alert", "quiet"):
+                "speed_bits", "upload_alert", "quiet", "daily_digest"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
     for key, keep in (("speed_tests", _speed_test), ("outages", _outage),
                       ("upload_tests", _speed_test), ("events", _event)):
         if isinstance(loaded.get(key), list):
             data[key] = [item for item in loaded[key] if keep(item)]
+    if _is_date(loaded.get("digest_day")):
+        data["digest_day"] = loaded["digest_day"]
     if loaded.get("theme") in ("dark", "light"):
         data["theme"] = loaded["theme"]
     for key in ("p2p_before", "do_before"):

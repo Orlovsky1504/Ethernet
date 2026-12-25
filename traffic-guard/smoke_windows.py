@@ -128,6 +128,25 @@ with tempfile.TemporaryDirectory() as folder:
         root.update()
         check(app.ping_stop is None and not errors,
               f"journal, weekdays and ping monitor ({errors})")
+        app.show_calendar()
+        app.show_kinds()
+        app.set_filter("background")
+        app.set_filter("all")
+        app.show_online()
+        end = time.monotonic() + 15
+        while time.monotonic() < end:
+            root.update()
+            time.sleep(0.05)
+            found = app.online_text.get("1.0", "end").strip()
+            if found != "Читаю…":
+                break
+        check(found != "Читаю…" and "Не удалось" not in found,
+              "list of programs that are online")
+        for window in (app.calendar_window, app.kinds_window,
+                       app.online_window):
+            window.destroy()
+        root.update()
+        check(not errors, f"calendar, kinds, filter and online ({errors})")
         app.show_mini()
         root.update()
         check(app.mini and root.state() == "withdrawn", "mini window")

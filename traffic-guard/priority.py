@@ -209,7 +209,7 @@ class Priority:
     def build_priority_bar(self, frame):
         px = self.theme.px
         bar = ttk.Frame(frame)
-        bar.pack(fill="x", pady=(0, px(8)), before=self.table_holder)
+        bar.pack(fill="x", pady=(0, px(4)), before=self.table_holder)
         self.priority_button = ttk.Button(
             bar, text="★ Отдать приоритет", style="Accent.TButton",
             command=self.toggle_priority, state="disabled")

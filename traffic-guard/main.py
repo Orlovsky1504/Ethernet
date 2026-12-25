@@ -19,6 +19,7 @@ import watch
 import winnet
 import wlan
 from auto import AutoLimit
+from dashboard import Dashboard, ctrl_keys
 from etw import TrafficMonitor
 from extras import Extras
 from features import Features
@@ -43,7 +44,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(AutoLimit, Priority, Extras, Features, Polish, More):
+class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard):
     def __init__(self, root, data_path=DATA):
         self.root = root
         self.store = core.Store(data_path)
@@ -77,6 +78,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More):
         self.init_features()
         self.init_polish()
         self.init_more()
+        self.init_dashboard()
         self.save_failed = False
 
         self.samples = collections.deque(maxlen=SpeedChart.LONGEST)
@@ -109,7 +111,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More):
                 "в брандмауэре Windows.")
         root.protocol("WM_DELETE_WINDOW", self.close)
         # Cyrillic_a is the same key with the Russian layout.
-        for key in ("<Control-f>", "<Control-Cyrillic_a>"):
+        for key in ctrl_keys("f", "a"):
             root.bind(key, lambda _: self.focus_search())
         for number, page in enumerate(("traffic", "history", "route"), 1):
             root.bind(f"<Control-Key-{number}>",
@@ -125,6 +127,9 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More):
     def build(self):
         """(Re)create all widgets; also used to switch the theme."""
         self.close_more()
+        self.close_dashboard()
+        tree = getattr(self, "tree", None)
+        chosen = tree.selection() if tree and tree.winfo_exists() else ()
         for child in self.root.winfo_children():
             if child is not self.notice:  # an unread warning stays
                 child.destroy()
@@ -169,6 +174,10 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More):
         self.update_notify_button()
         self.status = ttk.Label(side, style="Side.TLabel")
         self.status.pack(side="bottom", anchor="w", pady=px(8), padx=px(4))
+        if chosen:  # a change of the theme keeps the chosen program
+            self.refresh()
+            if self.tree.exists(chosen[0]):
+                self.tree.selection_set(chosen[0])
         self.show_page(self.page)
         if os.name == "nt":
             try:
@@ -227,13 +236,13 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More):
             widget.bind("<Button-1>", lambda _: self.reset_session())
             widget.configure(cursor="hand2")
 
-        self.speed_chart = SpeedChart(frame, self.theme, 84)
+        self.speed_chart = SpeedChart(frame, self.theme, 76)
         self.speed_chart.rate = self.rate
-        self.speed_chart.pack(fill="x", pady=px(10))
+        self.speed_chart.pack(fill="x", pady=px(6))
         self.bind_speed_chart()
 
         bar = ttk.Frame(frame)
-        bar.pack(fill="x", pady=(0, px(8)))
+        bar.pack(fill="x", pady=(0, px(4)))
         ttk.Label(bar, text="Поиск", style="Muted.TLabel").pack(side="left")
         self.search_entry = ttk.Entry(bar, textvariable=self.search, width=14)
         self.search_entry.pack(side="left", padx=px(8))
@@ -246,7 +255,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More):
 
         # Packed before the table so a small window never hides the buttons.
         actions = ttk.Frame(frame)
-        actions.pack(side="bottom", fill="x", pady=(px(10), 0))
+        actions.pack(side="bottom", fill="x", pady=(px(8), 0))
         self.actions = []
         for text, style, command in (
                 ("Заблокировать", "Danger.TButton", self.block_selected),
@@ -316,8 +325,11 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More):
                        side="right", padx=(0, px(8)))
         summary = ttk.Frame(frame)
         summary.pack(fill="x", pady=(0, px(6)))
-        ttk.Button(summary, text="По дням недели…",
-                   command=self.show_weekdays).pack(side="right")
+        for text, command in (("По дням недели…", self.show_weekdays),
+                              ("Категории…", self.show_kinds),
+                              ("Календарь…", self.show_calendar)):
+            ttk.Button(summary, text=text, command=command).pack(
+                side="right", padx=(self.theme.px(8), 0))
         self.period_total = ttk.Label(summary, style="Muted.TLabel")
         self.period_total.pack(side="left", fill="x", expand=True)
         self.period_total.bind("<Configure>", lambda event:
@@ -416,6 +428,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More):
             self.auto_step(elapsed)
             self.priority_step()
             self.check_total()
+            self.digest_step()
             self.refresh()
             if self.page == "history":
                 self.refresh_history()
@@ -547,6 +560,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More):
             self.tree.heading(key, text=title + mark)
         query = self.search.get().strip().lower()
         usage, names = self.shown_programs()
+        names = self.filtered(names)
         notes = self.store.data.get("notes", {})
         rows = {n: self.row(n, usage) for n in self.visible(names, query)
                 if query in n.lower() or query in notes.get(n, "").lower()}
@@ -567,6 +581,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More):
             self.empty.place_forget()
         else:
             filtered = (query or self.period_key != "today"
+                        or self.filter_key != "all"
                         or self.active_only.get() or names)
             self.empty.config(text="Ничего не найдено." if filtered else
                               "Пока тихо: программы появятся, как только выйдут в сеть.")
@@ -618,7 +633,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More):
         if self.mini:
             self.mini.show(
                 down, up, sent + received, self.top_now(), self.rate,
-                f"Лимит на день: {share_of_day:.0f}%" if mb else "")
+                f"Лимит на день: {share_of_day:.0f}%" if mb else "",
+                list(self.samples)[-60:])
         self.update_title(down, up)
         self.speed_chart.show(self.samples)
         alive = self.monitor.alive()
@@ -718,6 +734,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More):
             command=lambda: self.toggle_hidden(item))
         menu.add_command(label="Проверить файл…", command=self.check_file,
                          state="normal" if self.known_paths(item) else "disabled")
+        menu.add_command(label="Удалить статистику…",
+                         command=lambda: self.forget_statistics(item))
         menu.add_command(label="Копировать сведения",
                          command=self.copy_details)
         menu.add_command(label="Копировать пути", command=self.copy_paths,
@@ -801,12 +819,17 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More):
                 "Освободить канал", "Закрыть этим программам сеть на 1 час?"
                 f"\n\n{listed}"):
             return
-        errors = []
+        errors, paused = [], []
         for name in names:
             if name not in self.store.data["blocked"] or self.held(name):
                 error = self.start_pause(name, FREE_MINUTES)
                 if error:
                     errors.append(f"{name}: {error}")
+                else:
+                    paused.append(name)
+        if paused:
+            self.log_event(f"Освободить канал, пауза на {FREE_MINUTES} мин: "
+                           + ", ".join(paused))
         self.refresh()
         if errors:
             messagebox.showerror("Не всё приостановлено", "\n".join(errors))
@@ -818,7 +841,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More):
             messagebox.showinfo("TrafficGuard", "Программ на паузе нет.")
             return
         self.skip_schedule(names)
-        errors = [f"{n}: {e}" for n in names if (e := self.unblock(n))]
+        errors = self.unblock_logged(names, "Сняты паузы")
         self.refresh()
         if errors:
             messagebox.showerror("Не все паузы сняты", "\n".join(errors))
@@ -969,10 +992,23 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More):
         self.skip_schedule(names)
         for name in list(self.retry_block):  # or it would be blocked again
             self.drop_retry(name)
-        errors = [f"{n}: {e}" for n in names if (e := self.unblock(n))]
+        errors = self.unblock_logged(names, "Разблокировано всё")
         self.refresh()
         if errors:
             messagebox.showerror("Не всё разблокировано", "\n".join(errors))
+
+    def unblock_logged(self, names, title):
+        """Unblock all of them; returns the error texts."""
+        errors, done = [], []
+        for name in names:
+            error = self.unblock(name)
+            if error:
+                errors.append(f"{name}: {error}")
+            else:
+                done.append(name)
+        if done:
+            self.log_event(f"{title}: " + ", ".join(done))
+        return errors
 
     def selected(self):
         choice = self.tree.selection()
@@ -1232,53 +1268,62 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More):
             "и может сделать лучшее основным. MTU подбирает размер пакета без "
             "фрагментации. Маршруты у провайдера программа изменить не может. "
             "При включённом VPN сначала отключите его.")).pack(anchor="w")
-        tools = ttk.Frame(frame)
-        tools.pack(fill="x", pady=(px(12), 0))
-        for text, style, command in (
-                ("Тест скорости", "Accent.TButton", self.speed_test),
-                ("Тест отдачи", "TButton", self.upload_test),
-                ("История замеров", "TButton", self.show_speed_tests),
-                ("Сколько качать?", "TButton", self.calculator),
-                ("Мой IP", "TButton", self.my_address)):
-            ttk.Button(tools, text=text, style=style, command=command).pack(
-                side="left", padx=(0, px(8)))
-        checks = ttk.Frame(frame)
-        checks.pack(fill="x", pady=(px(8), 0))
-        for text, command in (("Связь с роутером", self.check_link),
-                              ("Почему нет интернета?", self.diagnose),
-                              ("Пинг сервера…", self.ping_server),
-                              ("Проверить порт…", self.check_port)):
-            ttk.Button(checks, text=text, command=command).pack(
-                side="left", padx=(0, px(8)))
-        bar = ttk.Frame(frame)
-        bar.pack(fill="x", pady=(px(8), 0))
-        watching = ttk.Frame(frame)
-        watching.pack(fill="x", pady=(px(8), px(12)))
-        self.watch_button = ttk.Button(watching, command=self.toggle_watch)
-        self.watch_button.pack(side="left", padx=(0, px(8)))
+        def group(title):
+            ttk.Label(frame, text=title, style="Muted.TLabel").pack(
+                anchor="w", pady=(px(8), px(2)))
+            row = ttk.Frame(frame)
+            row.pack(fill="x")
+            return row
+
+        def button(row, text, command, style="TButton"):
+            made = ttk.Button(row, text=text, style=style, command=command)
+            made.pack(side="left", padx=(0, px(8)))
+            return made
+
+        row = group("Скорость")
+        button(row, "Тест скорости", self.speed_test, "Accent.TButton")
+        button(row, "Тест отдачи", self.upload_test)
+        button(row, "История замеров", self.show_speed_tests)
+        button(row, "Сколько качать?", self.calculator)
+        button(row, "Мой IP", self.my_address)
+        row = group("Диагностика")
+        button(row, "Связь с роутером", self.check_link)
+        button(row, "Почему нет интернета?", self.diagnose)
+        button(row, "Пинг сервера…", self.ping_server)
+        button(row, "Проверить порт…", self.check_port)
+        row = group("Настройка подключения")
+        button(row, "Проверить и выбрать лучший", self.check_routes)
+        button(row, "Подобрать MTU", self.check_mtu)
+        button(row, "Вернуть настройки", self.restore)
+        row = group("Наблюдение")
+        self.watch_button = button(row, "", self.toggle_watch)
         self.update_watch_button()
-        ttk.Button(watching, text="Журнал обрывов",
-                   command=self.show_outages).pack(side="left")
-        ttk.Button(watching, text="Сохранить журнал…",
-                   command=self.save_log).pack(side="left", padx=(px(8), 0))
-        ttk.Button(watching, text="Очистить",
-                   command=self.clear_log).pack(side="left", padx=(px(8), 0))
-        for text, style, command in (
-                ("Проверить и выбрать лучший", "TButton", self.check_routes),
-                ("Подобрать MTU", "TButton", self.check_mtu),
-                ("Вернуть настройки", "TButton", self.restore),
-                ("Монитор пинга", "TButton", self.show_ping)):
-            ttk.Button(bar, text=text, style=style, command=command).pack(
-                side="left", padx=(0, px(8)))
-        self.p2p_button = ttk.Button(frame, command=self.p2p)
-        self.p2p_button.pack(side="bottom", anchor="w", pady=(px(12), 0))
+        button(row, "Журнал обрывов", self.show_outages)
+        button(row, "Монитор пинга", self.show_ping)
+        button(row, "Кто сейчас в сети", self.show_online)
+
+        bottom = ttk.Frame(frame)
+        bottom.pack(side="bottom", fill="x", pady=(px(12), 0))
+        self.p2p_button = ttk.Button(bottom, command=self.p2p)
+        self.p2p_button.pack(side="left")
         self.update_p2p_button()
+        for text, command in (
+                ("Очистить", self.clear_log),
+                ("Сохранить…", self.save_log),
+                ("Копировать", lambda: self.copy_widget(self.log))):
+            ttk.Button(bottom, text=text, command=command, width=0).pack(
+                side="right", padx=(px(8), 0))
         c = self.theme.c
-        self.log = tk.Text(frame, state="disabled", wrap="word", height=8,
+        self.log = tk.Text(frame, state="disabled", wrap="word", height=4,
                            font=(self.theme.mono, 10), background=c["card"],
                            foreground=c["text"], relief="flat",
                            highlightthickness=0, padx=px(12), pady=px(10))
-        self.log.pack(fill="both", expand=True)
+        self.log.pack(fill="both", expand=True, pady=(px(10), 0))
+        self.log_hint = ttk.Label(
+            self.log, style="CardHint.TLabel",
+            text="Здесь появятся результаты проверок.")
+        if not self.log_lines:
+            self.log_hint.place(relx=0.5, rely=0.5, anchor="center")
         for line in self.log_lines:
             self.write_log(line)
 
@@ -1293,6 +1338,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More):
         self.write_log(text)
 
     def write_log(self, text):
+        self.log_hint.place_forget()
         self.log.config(state="normal")
         self.log.insert("end", text + "\n")
         self.log.see("end")
