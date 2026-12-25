@@ -22,6 +22,7 @@ from auto import AutoLimit
 from etw import TrafficMonitor
 from extras import Extras
 from features import Features
+from polish import Polish
 from priority import Priority
 from theme import Theme
 from widgets import (Card, DaysChart, HoursChart, MiniWindow, Notice,
@@ -41,7 +42,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(AutoLimit, Priority, Extras, Features):
+class App(AutoLimit, Priority, Extras, Features, Polish):
     def __init__(self, root, data_path=DATA):
         self.root = root
         self.store = core.Store(data_path)
@@ -73,6 +74,7 @@ class App(AutoLimit, Priority, Extras, Features):
         self.init_auto()
         self.init_extras()
         self.init_features()
+        self.init_polish()
         self.save_failed = False
 
         self.samples = collections.deque(maxlen=SpeedChart.LONGEST)
@@ -82,6 +84,7 @@ class App(AutoLimit, Priority, Extras, Features):
         self.history_days = 7
         self.after_id = None
         self.search = tk.StringVar(master=root)
+        self.restore_view()
         self.search.trace_add("write", lambda *_: self.refresh())
 
         root.title(f"TrafficGuard {core.VERSION}")
@@ -89,7 +92,7 @@ class App(AutoLimit, Priority, Extras, Features):
         px = self.theme.px
         width = min(px(1120), root.winfo_screenwidth() - px(40))
         height = min(px(740), root.winfo_screenheight() - px(80))
-        root.geometry(f"{width}x{height}")
+        self.restore_window(width, height)
         root.minsize(min(px(980), width), min(px(640), height))
 
         try:
@@ -109,6 +112,7 @@ class App(AutoLimit, Priority, Extras, Features):
         for number, page in enumerate(("traffic", "history", "route"), 1):
             root.bind(f"<Control-Key-{number}>",
                       lambda _, p=page: self.show_page(p))
+        self.bind_hotkeys()
         if self.store.data.get("watch"):
             self.start_watch()
         if os.name == "nt" and self.store.data.get("autostart"):
@@ -213,7 +217,13 @@ class App(AutoLimit, Priority, Extras, Features):
                 widget.bind("<Button-1>", lambda _, run=command: run())
                 widget.configure(cursor="hand2")
 
+        card = self.cards["speed"]
+        for widget in (card, *card.winfo_children()):
+            widget.bind("<Button-1>", lambda _: self.reset_session())
+            widget.configure(cursor="hand2")
+
         self.speed_chart = SpeedChart(frame, self.theme, 84)
+        self.speed_chart.rate = self.rate
         self.speed_chart.pack(fill="x", pady=px(10))
         self.bind_speed_chart()
 
@@ -253,15 +263,16 @@ class App(AutoLimit, Priority, Extras, Features):
         self.build_priority_bar(frame)
         self.build_auto_bar(frame)
         self.actions.append(self.priority_button)
-        self.columns = (("app", "Программа", 160), ("speed", "Сейчас", 85),
+        self.columns = (("app", "Программа", 130), ("speed", "Сейчас", 100),
                         ("down", "Скачано", 80), ("up", "Отдано", 80),
                         ("today", "Всего", 80), ("limit", "Лимит", 75),
-                        ("note", "Примечание", 180))
+                        ("note", "Примечание", 200))
         self.tree = ttk.Treeview(holder, show="headings", height=4,
                                  selectmode="browse",
                                  columns=[c[0] for c in self.columns])
         for key, _, width in self.columns:
-            self.tree.heading(key, command=lambda k=key: self.sort_by(k))
+            self.tree.heading(key, command=lambda k=key: self.sort_by(k),
+                              anchor="w" if key in ("app", "note") else "e")
             self.tree.column(key, width=px(width), minwidth=px(60 if key != "note" else 120),
                              stretch=key in ("app", "note"),
                              anchor="w" if key in ("app", "note") else "e")
@@ -276,6 +287,7 @@ class App(AutoLimit, Priority, Extras, Features):
         self.tree.bind("<Button-3>", self.context_menu)
         self.tree.bind("<Double-1>", self.double_click)
         self.tree.bind("<Return>", lambda _: self.show_details())
+        self.bind_table_keys()
 
     def build_history(self, frame):
         px = self.theme.px
@@ -297,7 +309,9 @@ class App(AutoLimit, Priority, Extras, Features):
                    command=self.copy_summary).pack(
                        side="right", padx=(0, px(8)))
         self.period_total = ttk.Label(frame, style="Muted.TLabel")
-        self.period_total.pack(anchor="w", pady=(0, px(6)))
+        self.period_total.pack(fill="x", pady=(0, px(6)))
+        self.period_total.bind("<Configure>", lambda event:
+                               event.widget.config(wraplength=event.width))
         self.days_chart = DaysChart(frame, self.theme, 160)
         self.days_chart.pack(fill="x", pady=(0, px(8)))
         self.days_chart.on_pick = self.pick_day
@@ -374,6 +388,8 @@ class App(AutoLimit, Priority, Extras, Features):
             elapsed = max(now - self.last, 0.1)
             self.last = now
             current, down, up = self.collect()
+            self.session_step(elapsed)
+            self.upload_step()
             self.speed = {k: v / elapsed for k, v in current.items()}
             self.samples.append((down / elapsed, up / elapsed))
             self.check_monitor()
@@ -390,6 +406,7 @@ class App(AutoLimit, Priority, Extras, Features):
             if self.page == "history":
                 self.refresh_history()
             if now - self.saved > 30:
+                self.remember_ui()
                 self.save()
             while not self.jobs.empty():
                 self.root.after(0, self.jobs.get())
@@ -490,7 +507,7 @@ class App(AutoLimit, Priority, Extras, Features):
         rule_first = self.store.data.get("priority")
         if rule_first and rule_first["name"] == name and tag != "blocked":
             note = "★ Приоритет" + (" · " + note if note else "")
-        values = {"app": name, "speed": core.human(speed) + "/с",
+        values = {"app": name, "speed": self.rate(speed),
                   "down": core.human(received), "up": core.human(sent),
                   "today": core.human(sent + received),
                   "limit": f"{rule['mb']} МБ" if rule else "—", "note": note}
@@ -550,8 +567,9 @@ class App(AutoLimit, Priority, Extras, Features):
         self.cards["up"].show(core.human(sent),
                               f"вчера {core.human(before_sent)}",
                               self.theme.c["up"])
-        self.cards["speed"].show(core.human(down + up) + "/с",
-                                 f"блокировок: {blocked}")
+        self.cards["speed"].show(self.rate(down + up),
+                                 f"блокировок: {blocked}"
+                                 + self.session_line())
         mb = self.store.data.get("total_limit")
         if mb:
             share = 100 * (sent + received) / (mb * 1024 * 1024)
@@ -577,7 +595,8 @@ class App(AutoLimit, Priority, Extras, Features):
                 core.human(used), "задать лимит" + self.forecast_line(),
                 self.theme.c["text"])
         if self.mini:
-            self.mini.show(down, up, sent + received, self.top_now())
+            self.mini.show(down, up, sent + received, self.top_now(),
+                           self.rate)
         self.update_title(down, up)
         self.speed_chart.show(self.samples)
         alive = self.monitor.alive()
@@ -613,7 +632,7 @@ class App(AutoLimit, Priority, Extras, Features):
             free and (not blocked or paused or held
                       or bool(self.new_paths(name))),
             blocked, bool(name), known,
-            free and known and (not blocked or held),
+            free and known and (not blocked or held or paused),
             not first and free and known and (not blocked or held))
         for button, on in zip(self.actions, enabled):
             button.state(["!disabled" if on else "disabled"])
@@ -625,7 +644,6 @@ class App(AutoLimit, Priority, Extras, Features):
             return
         self.tree.selection_set(item)
         self.update_actions()
-        c = self.theme.c
         menu = self.new_menu()
         for button, command in zip(self.actions, (
                 self.block_selected, self.unblock_selected,
@@ -661,6 +679,8 @@ class App(AutoLimit, Priority, Extras, Features):
                 menu.add_command(
                     label=("✓ " if mark == value else "    ") + label,
                     command=lambda v=value: self.mark_auto(item, v))
+        menu.add_command(label="Копировать сведения",
+                         command=self.copy_details)
         menu.add_command(label="Копировать пути", command=self.copy_paths,
                          state="normal" if self.known_paths(item) else "disabled")
         self.popup(menu, event.x_root, event.y_root)
@@ -692,11 +712,13 @@ class App(AutoLimit, Priority, Extras, Features):
         self.popup(menu, button.winfo_rootx(),
                    button.winfo_rooty() + button.winfo_height())
 
-    def pause_selected(self, minutes):
-        """Block now and unblock by itself. Never shortens a permanent block."""
-        name = self.selected()
+    def pause_selected(self, minutes, name=None):
+        """Block now and unblock by itself. A running pause gets the new end;
+        a permanent block is never shortened."""
+        name = name or self.selected()
         if not name or (name in self.store.data["blocked"]
-                        and not self.held(name)):
+                        and not self.held(name)
+                        and name not in self.store.data.get("pause", {})):
             return
         error = self.start_pause(name, minutes)
         self.refresh()
@@ -787,11 +809,14 @@ class App(AutoLimit, Priority, Extras, Features):
     def show_mini(self):
         if not self.mini:
             self.mini = MiniWindow(self.root, self.theme, self.hide_mini)
+            self.mini.bind("<Escape>", lambda _: self.hide_mini())
+            self.place_mini()
             self.root.withdraw()
             self.refresh_cards()
 
     def hide_mini(self):
         if self.mini:
+            self.remember_mini()
             self.mini.destroy()
             self.mini = None
             self.root.deiconify()
@@ -1165,14 +1190,16 @@ class App(AutoLimit, Priority, Extras, Features):
                 ("Тест скорости", "Accent.TButton", self.speed_test),
                 ("Тест отдачи", "TButton", self.upload_test),
                 ("История замеров", "TButton", self.show_speed_tests),
-                ("Сколько качать?", "TButton", self.calculator)):
+                ("Сколько качать?", "TButton", self.calculator),
+                ("Мой IP", "TButton", self.my_address)):
             ttk.Button(tools, text=text, style=style, command=command).pack(
                 side="left", padx=(0, px(8)))
         checks = ttk.Frame(frame)
         checks.pack(fill="x", pady=(px(8), 0))
         for text, command in (("Связь с роутером", self.check_link),
                               ("Почему нет интернета?", self.diagnose),
-                              ("Пинг сервера…", self.ping_server)):
+                              ("Пинг сервера…", self.ping_server),
+                              ("Проверить порт…", self.check_port)):
             ttk.Button(checks, text=text, command=command).pack(
                 side="left", padx=(0, px(8)))
         bar = ttk.Frame(frame)
@@ -1529,9 +1556,15 @@ class App(AutoLimit, Priority, Extras, Features):
 
     def close(self):
         pauses = list(self.store.data.get("pause", {}))
-        if pauses and messagebox.askyesno(
+        lift = False
+        if pauses:
+            lift = messagebox.askyesnocancel(
                 "Паузы", "Снять паузы перед выходом?\nИначе программы останутся "
-                "заблокированы до следующего запуска TrafficGuard."):
+                "заблокированы до следующего запуска TrafficGuard.\n\n"
+                "«Отмена» — не выходить.")
+            if lift is None:
+                return
+        if lift:
             # No tick while unblocking: an error box would let the schedule
             # pause a program again.
             self.stop_tick()
@@ -1542,6 +1575,10 @@ class App(AutoLimit, Priority, Extras, Features):
                 if error:
                     messagebox.showerror("Не удалось разблокировать", error)
         self.stop_tick()
+        try:
+            self.remember_ui()
+        except (tk.TclError, AttributeError):
+            pass  # cosmetic: must never stop the exit below
         try:
             self.end_auto()
             self.end_priority()

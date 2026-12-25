@@ -67,7 +67,10 @@ class Features:
             names = (set(usage) | set(self.store.data["blocked"])
                      | set(self.store.data["limits"]))
         if self.active_only.get():
-            names = {n for n in names if self.speed.get(n, 0) >= ACTIVE}
+            # The chosen row stays, or a button would lose its program.
+            chosen = self.tree.selection()
+            names = {n for n in names
+                     if self.speed.get(n, 0) >= ACTIVE or n in chosen}
         return usage, names
 
     def top_now(self):
@@ -85,7 +88,7 @@ class Features:
         """A minimized window shows the speed on the taskbar."""
         title = f"TrafficGuard {core.VERSION}"
         if self.root.state() == "iconic":
-            title += f"  ↓ {core.human(down)}/с  ↑ {core.human(up)}/с"
+            title += f"  ↓ {self.rate(down)}  ↑ {self.rate(up)}"
         if self.root.title() != title:
             self.root.title(title)
 
@@ -116,12 +119,15 @@ class Features:
         self.days_chart.picked = day
         self.days_chart.show(rows)
 
-        text = f"Всего за период: {core.human(sum(s + r for _, s, r in rows))}"
+        text = f"Всего: {core.human(sum(s + r for _, s, r in rows))}"
         found = insight.stats(rows)
         if found:
             average, (date, size) = found
             text += (f"   ·   в среднем {core.human(average)} в день   ·   "
                      f"максимум {core.human(size)} ({date[8:]}.{date[5:7]})")
+        change = insight.compare(self.store, self.history_days)
+        if change is not None:
+            text += f"   ·   {change:+d}% к прошлым {self.history_days} дн."
         self.period_total.config(text=text)
 
         shown = day or core.today()
@@ -166,10 +172,15 @@ class Features:
         if not tests or tests[-1][1] <= 0:
             self.say("Сначала сделайте «Тест скорости»: расчёт идёт по нему.")
             return
-        size = simpledialog.askfloat(
+        # askfloat would refuse the comma of the Russian keyboard.
+        text = simpledialog.askstring(
             "Сколько качать?", "Размер загрузки, ГБ (например, игры):",
-            minvalue=0.01, maxvalue=100_000, parent=self.root)
-        if size is None:
+            parent=self.root)
+        if text is None:
+            return
+        size = insight.parse_number(text)
+        if size is None or size > 100_000:
+            self.say("Не понял размер. Пример: 1,5 или 80.")
             return
         mbit = tests[-1][1]
         seconds = int(insight.transfer_seconds(size, mbit))
@@ -193,7 +204,7 @@ class Features:
         host = simpledialog.askstring(
             "Пинг сервера", "Адрес сервера игры или сайта:", parent=self.root,
             initialvalue=self.store.data.get("ping_host", "1.1.1.1"))
-        host = (host or "").strip()
+        host = insight.split_address(host)[0]  # a pasted link works too
         if not host:
             return
         self.store.data["ping_host"] = host

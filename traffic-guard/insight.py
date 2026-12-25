@@ -120,3 +120,86 @@ def summary(store, day=None):
         lines.append("Больше всего сегодня:")
         lines += [f"  {name}: {core.human(sum(v))}" for name, v in top[:5]]
     return "\n".join(lines)
+
+
+def bit_rate(speed):
+    """Bytes a second as providers count them: decimal bits."""
+    bits = speed * 8
+    if bits < 1000:
+        return f"{bits:.0f} бит/с"
+    if round(bits / 1000, 1) < 1000:
+        return f"{bits / 1000:.1f} Кбит/с"
+    if round(bits / 1e6, 1) < 100:
+        return f"{bits / 1e6:.1f} Мбит/с"
+    if round(bits / 1e6) < 1000:  # no decimal: it has to fit on a card
+        return f"{bits / 1e6:.0f} Мбит/с"
+    return f"{bits / 1e9:.1f} Гбит/с"
+
+
+def parse_number(text):
+    """A positive number typed with a comma or a dot, else None."""
+    try:
+        value = float((text or "").strip().replace(" ", "").replace(",", "."))
+    except ValueError:
+        return None
+    return value if 0 < value < float("inf") else None
+
+
+def split_address(text):
+    """(host, port or None) from what people paste: a link, "host:port"."""
+    text = (text or "").strip()
+    if "://" in text:
+        text = text.split("://", 1)[1]
+    for mark in "/?#":
+        text = text.split(mark, 1)[0]
+    text = text.rsplit("@", 1)[-1]
+    port = None
+    if text.startswith("["):              # [IPv6]:port
+        host, _, rest = text[1:].partition("]")
+        digits = rest[1:] if rest.startswith(":") else ""
+    elif text.count(":") == 1:
+        host, digits = text.split(":")
+    else:
+        host, digits = text, ""
+    if digits.isascii() and digits.isdigit() and 0 < int(digits) < 65536:
+        port = int(digits)
+    return host.strip(), port
+
+
+def parse_trace(text):
+    """(address, country or "") from Cloudflare's trace page, else None."""
+    fields = dict(line.split("=", 1) for line in text.splitlines()
+                  if "=" in line)
+    address = fields.get("ip", "")
+    if not address or len(address) > 45 or set(address.lower()) - set(
+            "0123456789abcdef.:"):
+        return None
+    country = fields.get("loc", "")
+    return address, country if len(country) == 2 and country.isalpha() else ""
+
+
+def compare(store, count, day=None):
+    """Change in percent of the last days against the same number before
+    them, or None if the earlier days are not fully recorded."""
+    if count * 2 > core.KEEP_DAYS:
+        return None
+    dates = period_dates("today", day=day)
+    dates = _back(_date(dates[0]), count * 2)
+    recorded = store.data["days"]
+    if not recorded or min(recorded) > dates[0]:
+        return None
+    before = sum(sum(store.totals(d)) for d in dates[:count])
+    now = sum(sum(store.totals(d)) for d in dates[count:])
+    return round(100 * (now - before) / before) if before else None
+
+
+def program_summary(store, name, paths, day=None):
+    """Plain text about one program, to paste into a chat."""
+    history = store.app_history(name, 30, day)
+    lines = [name]
+    for count, title in ((1, "Сегодня"), (7, "7 дней"), (30, "30 дней")):
+        sent = sum(s for _, s, _ in history[-count:])
+        received = sum(r for _, _, r in history[-count:])
+        lines.append(f"{title}: {core.human(sent + received)} (скачано "
+                     f"{core.human(received)}, отдано {core.human(sent)})")
+    return "\n".join(lines + list(paths))
