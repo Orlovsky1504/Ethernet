@@ -266,7 +266,8 @@ class Toolbox:
         self.background(work, self.devices_found, failed=failed)
 
     def devices_found(self, outcome):
-        self.gateway, self.device_rows = outcome
+        self.gateway, rows = outcome
+        self.device_rows = toolbox.without_echoes(rows, self.gateway)
         self.fill_devices()
 
     def device_title(self, address, mac):

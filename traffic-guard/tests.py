@@ -2710,6 +2710,12 @@ class ToolboxTests(unittest.TestCase):
             ("192.168.1.2", "10-20-30-40-50-60"),
             ("192.168.1.10", "aa-bb-cc-00-11-22")])
 
+    def test_addresses_answered_by_the_router_are_left_out(self):
+        rows = [("10.0.0.1", "r"), ("10.0.0.2", "r"), ("10.0.0.3", "x")]
+        self.assertEqual(toolbox.without_echoes(rows, "10.0.0.1"),
+                         [("10.0.0.1", "r"), ("10.0.0.3", "x")])
+        self.assertEqual(toolbox.without_echoes(rows, "10.0.0.9"), rows)
+
     def test_sweep_asks_every_neighbour(self):
         asked = []
         toolbox.sweep(toolbox.neighbours("192.168.1.5"), asked.append)

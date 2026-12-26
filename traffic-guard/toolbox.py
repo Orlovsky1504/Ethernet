@@ -224,6 +224,14 @@ def parse_arp(text, prefix=""):
                   key=lambda item: tuple(map(int, item[0].split("."))))
 
 
+def without_echoes(rows, gateway):
+    """Some routers and virtual networks answer for addresses that are not
+    there: those carry the MAC of the router itself and are left out."""
+    router = dict(rows).get(gateway)
+    return [(address, mac) for address, mac in rows
+            if mac != router or address == gateway]
+
+
 def neighbours(address):
     """The other addresses of the same /24 network."""
     prefix = address.rsplit(".", 1)[0] + "."
