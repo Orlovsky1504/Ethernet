@@ -238,6 +238,9 @@ class Extras:
         ttk.Label(bar, text="Соединения сейчас").pack(side="left")
         ttk.Button(bar, text="Обновить", command=lambda: self.load_connections(
             name)).pack(side="right")
+        ttk.Button(bar, text="История в CSV…",
+                   command=lambda: self.save_app_history(name)).pack(
+                       side="right", padx=(0, px(8)))
         ttk.Button(bar, text="Расписание…", command=lambda: (
             self.close_details(), self.ask_schedule(name))).pack(
                 side="right", padx=(0, px(8)))
@@ -439,6 +442,9 @@ class Extras:
         self.add_profile_menu(menu)
         self.add_focus_menu(menu)
         self.add_assist_menu(menu)
+        menu.add_command(
+            label=("✓ " if self.store.data.get("budget") else "")
+            + "Разовый бюджет трафика…", command=self.ask_budget)
         menu.add_command(
             label=("✓ " if self.store.data.get("pay") else "")
             + "Напомнить об оплате интернета…", command=self.ask_payment)

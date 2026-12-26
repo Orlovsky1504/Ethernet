@@ -203,7 +203,7 @@ class Toolkit:
         """Make a program known by its file, so that it can be blocked or
         limited before it goes online. Returns (name, None) or (None, error)."""
         path = os.path.normpath(path)  # netsh rejects the slashes of Tk
-        name = os.path.basename(path).lower()
+        name = core.printable(os.path.basename(path).lower())
         if not name.endswith(".exe") or not os.path.isfile(path):
             return None, "Нужен файл программы (.exe)."
         if name in core.PROTECTED:

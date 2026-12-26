@@ -186,9 +186,25 @@ class TopChart(Chart):
 
     title = "Самые прожорливые программы"
     value_text = staticmethod(core.human)
+    on_pick = None   # called with the name of the clicked row
+    rows = ()        # (top, bottom, name) as drawn
+
+    def __init__(self, parent, theme, height):
+        super().__init__(parent, theme, height)
+        self.bind("<Button-1>", self.click)
+
+    def name_at(self, y):
+        return next((name for top, bottom, name in self.rows
+                     if top <= y < bottom), None)
+
+    def click(self, event):
+        name = self.name_at(event.y)
+        if name and self.on_pick:
+            self.on_pick(name)
 
     def redraw(self):
         self.delete("all")
+        self.rows = []
         width, height = self.size()
         px, c = self.theme.px, self.theme.c
         self.label(px(12), px(14), self.title)
@@ -203,6 +219,7 @@ class TopChart(Chart):
         row = min((height - px(34)) / len(shown), px(30))
         for i, (name, total) in enumerate(shown):
             y = px(34) + i * row + row / 2
+            self.rows.append((y - row / 2, y + row / 2, name))
             short = name if len(name) <= 34 else name[:33] + "…"
             self.label(px(12), y, short, color="text")
             self.create_rectangle(
