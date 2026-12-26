@@ -144,20 +144,42 @@ def trace_hop(source, target, ttl, timeout=1000):
         ip.IcmpCloseHandle(handle)
 
 
-def adapters():
+# One adapter as the program sees it: $c address, $i interface, $g default
+# route, $m the smallest metric of that route.
+_ADAPTER = (
+    "[pscustomobject]@{index=$i.InterfaceIndex;name=$i.InterfaceAlias;"
+    "ip=$c;gateway=$g.NextHop;metric=[int]$i.InterfaceMetric;"
+    "total=[int]$i.InterfaceMetric+[int]$m;"
+    "auto=($i.AutomaticMetric -eq 'Enabled');mtu=[int]$i.NlMtu}")
+
+ADAPTERS_BY_CONFIGURATION = (
+    "$r=foreach($n in Get-NetIPConfiguration){"
+    "if($n.IPv4DefaultGateway -and $n.IPv4Address){"
+    "$i=Get-NetIPInterface -InterfaceIndex $n.InterfaceIndex -AddressFamily IPv4;"
+    "$g=@($n.IPv4DefaultGateway)[0];"
+    "$m=(Get-NetRoute -InterfaceIndex $n.InterfaceIndex "
+    "-DestinationPrefix '0.0.0.0/0' | Measure-Object RouteMetric -Minimum).Minimum;"
+    "$c=@($n.IPv4Address)[0].IPAddress;" + _ADAPTER + "}};")
+
+# Get-NetIPConfiguration itself fails on some systems ("Cannot convert
+# System.Object[] to CimInstance"): the same from the routing table.
+ADAPTERS_BY_ROUTE = (
+    "$r=foreach($d in Get-NetRoute -AddressFamily IPv4 "
+    "-DestinationPrefix '0.0.0.0/0' | Group-Object InterfaceIndex){"
+    "$i=@(Get-NetIPInterface -InterfaceIndex ([int]$d.Name) "
+    "-AddressFamily IPv4)[0];"
+    "$a=@(Get-NetIPAddress -InterfaceIndex ([int]$d.Name) -AddressFamily IPv4 "
+    "-ErrorAction SilentlyContinue)[0];"
+    "if($i.ConnectionState -eq 'Connected' -and $a){"
+    "$g=@($d.Group | Sort-Object RouteMetric)[0];"
+    "$m=$g.RouteMetric;$c=$a.IPAddress;" + _ADAPTER + "}};")
+
+
+def adapters(query=None):
     """Connected IPv4 adapters that have a default gateway."""
-    out = powershell(
-        "$r=foreach($c in Get-NetIPConfiguration){"
-        "if($c.IPv4DefaultGateway -and $c.IPv4Address){"
-        "$i=Get-NetIPInterface -InterfaceIndex $c.InterfaceIndex -AddressFamily IPv4;"
-        "$g=@($c.IPv4DefaultGateway)[0];"
-        "$m=(Get-NetRoute -InterfaceIndex $c.InterfaceIndex "
-        "-DestinationPrefix '0.0.0.0/0' | Measure-Object RouteMetric -Minimum).Minimum;"
-        "[pscustomobject]@{index=$c.InterfaceIndex;name=$c.InterfaceAlias;"
-        "ip=@($c.IPv4Address)[0].IPAddress;gateway=$g.NextHop;"
-        "metric=[int]$i.InterfaceMetric;total=[int]$i.InterfaceMetric+[int]$m;"
-        "auto=($i.AutomaticMetric -eq 'Enabled');mtu=[int]$i.NlMtu}}};"
-        "ConvertTo-Json -Compress -InputObject @($r)")
+    query = query or ("try{" + ADAPTERS_BY_CONFIGURATION + "}catch{"
+                      + ADAPTERS_BY_ROUTE + "};")
+    out = powershell(query + "ConvertTo-Json -Compress -InputObject @($r)")
     return [a for a in json.loads(out or "[]") if a]
 
 

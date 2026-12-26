@@ -12,6 +12,8 @@ u8, u16, u32, i32, u64 = (
 ACCESS_DENIED = 5
 CONNECTED = 1
 CURRENT_CONNECTION, CHANNEL_NUMBER, RSSI = 7, 8, 0x10000102
+PLAINTEXT_KEY = 4       # ask for the password itself, administrators only
+PROFILE_INFO_SIZE = 516  # a name of 256 characters and the flags
 
 STANDARDS = {4: "802.11a", 5: "802.11b", 6: "802.11g", 7: "Wi-Fi 4 (802.11n)",
              8: "Wi-Fi 5 (802.11ac)", 10: "Wi-Fi 6 (802.11ax)",
@@ -176,3 +178,79 @@ def wifi():
     finally:
         api.WlanCloseHandle(handle, None)
     return result
+
+
+def profiles():
+    """The XML of every saved Wi-Fi network, with its password.
+
+    The text stays in memory: nothing with a password is written to disk.
+    Returns [] on a PC without Wi-Fi. Raises OSError if Windows refuses.
+    """
+    try:
+        api = C.WinDLL("wlanapi", winmode=0x800)  # System32 only
+    except OSError:
+        return []
+    pointer = C.c_void_p
+    api.WlanOpenHandle.argtypes = [u32, pointer, C.POINTER(u32),
+                                   C.POINTER(pointer)]
+    api.WlanCloseHandle.argtypes = [pointer, pointer]
+    api.WlanEnumInterfaces.argtypes = [pointer, pointer, C.POINTER(pointer)]
+    api.WlanGetProfileList.argtypes = [pointer, pointer, pointer,
+                                       C.POINTER(pointer)]
+    api.WlanGetProfile.argtypes = [
+        pointer, pointer, pointer, pointer, C.POINTER(pointer),
+        C.POINTER(u32), C.POINTER(u32)]
+    api.WlanFreeMemory.argtypes = [pointer]
+    api.WlanFreeMemory.restype = None
+    handle, version = pointer(), u32()
+    if api.WlanOpenHandle(2, None, C.byref(version), C.byref(handle)):
+        return []
+
+    def items(data, offset, size):
+        """Copies of the entries of a list: DWORD count, ..., entries."""
+        try:
+            count = u32.from_address(data.value).value
+            return [C.string_at(data.value + offset + i * size, size)
+                    for i in range(count)]
+        finally:
+            api.WlanFreeMemory(data)
+
+    found = []
+    try:
+        data = pointer()
+        if api.WlanEnumInterfaces(handle, None, C.byref(data)) or not data:
+            return []
+        for raw in items(data, InterfaceList.first.offset,
+                         C.sizeof(Interface)):
+            guid = (u8 * 16).from_buffer_copy(raw[:16])
+            names = pointer()
+            status = api.WlanGetProfileList(handle, guid, None, C.byref(names))
+            if status == ACCESS_DENIED:
+                raise PermissionError("Windows не даёт прочитать сети Wi-Fi")
+            if status or not names:
+                continue
+            for entry in items(names, 8, PROFILE_INFO_SIZE):
+                name = C.create_string_buffer(entry[:512], 514)
+                xml, flags, access = pointer(), u32(PLAINTEXT_KEY), u32()
+                if api.WlanGetProfile(handle, guid, name, None, C.byref(xml),
+                                      C.byref(flags), C.byref(access)) or not xml:
+                    continue
+                try:
+                    found.append(_wide_text(xml.value))
+                finally:
+                    api.WlanFreeMemory(xml)
+    finally:
+        api.WlanCloseHandle(handle, None)
+    return found
+
+
+def _wide_text(address, limit=1 << 16):
+    """A zero terminated UTF-16 string of Windows (wchar_t is 4 bytes on
+    other systems, so ctypes.wstring_at cannot be checked there)."""
+    units = bytearray()
+    while len(units) < 2 * limit:
+        unit = C.string_at(address + len(units), 2)
+        if unit == b"\0\0":
+            break
+        units += unit
+    return units.decode("utf-16-le", "replace")

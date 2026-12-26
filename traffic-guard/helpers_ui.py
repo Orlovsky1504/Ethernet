@@ -44,7 +44,7 @@ class Helpers:
         def program(pid):
             path = winnet.process_path(pid)
             if path:
-                return os.path.basename(path).lower()
+                return core.printable(os.path.basename(path).lower())
             return "system" if pid == 4 else core.UNKNOWN
 
         def done(owners):

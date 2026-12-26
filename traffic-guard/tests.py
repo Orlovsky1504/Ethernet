@@ -1,5 +1,6 @@
 import ctypes as C
 import datetime
+import hashlib
 import http.server
 import io
 import json
@@ -22,6 +23,8 @@ import analysis
 import assist
 import core
 import helpers
+import home
+import qr
 import daily
 import dashboard
 import journal
@@ -3633,6 +3636,194 @@ class CareWindowTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 app.tick()
         save.assert_called()
+
+
+def profile_xml(name, auth, key=None, encryption="AES", protected="false"):
+    secret = (f"<sharedKey><protected>{protected}</protected><keyMaterial>"
+              f"{key}</keyMaterial></sharedKey>" if key else "")
+    return ('<?xml version="1.0"?><WLANProfile xmlns="http://www.microsoft.com'
+            f'/networking/WLAN/profile/v1"><name>{name}</name><SSIDConfig><SSID>'
+            f'<name>{name}</name></SSID></SSIDConfig><MSM><security>'
+            f'<authEncryption><authentication>{auth}</authentication>'
+            f'<encryption>{encryption}</encryption></authEncryption>{secret}'
+            '</security></MSM></WLANProfile>')
+
+
+class HomeTests(unittest.TestCase):
+    def test_qr_symbols_are_stable(self):
+        # The matrices behind these sums were read back by a QR decoder.
+        for text, size, expected in (
+                ("WIFI:T:WPA;S:home;P:12345678;;", 29, "80cc0a3d6e91b4ae"),
+                ("я" * 100, 57, "39c250b9f2e64ff2")):
+            grid = qr.encode(text)
+            self.assertEqual(len(grid), size)
+            self.assertEqual({len(row) for row in grid}, {size})
+            bits = "".join("1" if dot else "0" for row in grid for dot in row)
+            self.assertEqual(hashlib.sha1(bits.encode()).hexdigest()[:16],
+                             expected)
+        self.assertRaises(ValueError, qr.encode, "a" * 300)
+
+    def test_wifi_profiles(self):
+        found = home.saved_networks([
+            profile_xml("b", "open", encryption="none"),
+            profile_xml("A", "WPA2PSK", "se;cr\\et"),
+            profile_xml("c", "WPA2"),
+            profile_xml("d", "WPA2PSK", "0102", protected="true"),
+            "not xml"], current="c")
+        self.assertEqual([n["ssid"] for n in found], ["c", "A", "b", "d"])
+        texts = {n["ssid"]: home.wifi_qr_text(n) for n in found}
+        self.assertEqual(texts["A"], "WIFI:T:WPA;S:A;P:se\\;cr\\\\et;;")
+        self.assertEqual(texts["b"], "WIFI:T:nopass;S:b;;")
+        self.assertIsNone(texts["c"])  # a company network has a login
+        self.assertIsNone(texts["d"])  # the key was not shown
+
+    def test_saved_networks_are_read_from_windows(self):
+        guid = bytes(range(16))
+        interfaces = C.create_string_buffer(8 + C.sizeof(wlan.Interface))
+        C.c_uint32.from_buffer(interfaces).value = 1
+        wlan.Interface.from_buffer(interfaces, 8).guid[:] = guid
+        names = C.create_string_buffer(8 + wlan.PROFILE_INFO_SIZE)
+        C.c_uint32.from_buffer(names).value = 1
+        names[8:12] = "N\0".encode("utf-16-le")
+        xml = C.create_string_buffer(
+            (profile_xml("N", "WPA2PSK", "пароль") + "\0").encode("utf-16-le"))
+
+        def give(target, buffer):
+            target._obj.value = C.addressof(buffer)
+            return 0
+
+        def get(handle, guid_, name, reserved, out, flags, access):
+            self.assertEqual(flags._obj.value, wlan.PLAINTEXT_KEY)
+            return give(out, xml)
+
+        api = types.SimpleNamespace(**{
+            "WlanOpenHandle": lambda *a: 0, "WlanCloseHandle": lambda *a: 0,
+            "WlanFreeMemory": lambda *a: None,
+            "WlanEnumInterfaces": lambda h, r, out: give(out, interfaces),
+            "WlanGetProfileList": lambda h, g, r, out: give(out, names),
+            "WlanGetProfile": get})
+        with mock.patch.object(wlan.C, "WinDLL", create=True, return_value=api):
+            found = wlan.profiles()
+        self.assertEqual(home.parse_profile(found[0])["password"], "пароль")
+
+    def test_newcomers_and_their_folders(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = core.Store(os.path.join(folder, "s.json"))
+            store.add("old.exe", 1, 1, day="2026-01-01")
+            store.add("old.exe", 1, 1, day="2026-03-10")
+            store.add("new.exe", 5, 5, day="2026-03-09")
+            found = home.newcomers(store, "2026-03-10")
+        self.assertEqual(found, [("new.exe", "2026-03-09", 10)])
+        path = "C:\\Users\\a\\Downloads\\new.exe"
+        text = "\n".join(home.newcomer_lines(
+            found, lambda _: [path], lambda _: ""))
+        self.assertIn("из «Загрузок», издатель не указан", text)
+
+    def test_reliability(self):
+        now = 1_800_000_000
+        text = "\n".join(home.reliability_lines(
+            [[now - 100 * 86400, now - 100 * 86400 + 9],
+             [now - 3600, now - 3540], [now - 60, now - 30]], True, now))
+        self.assertIn("обрывов: 2, без связи всего 1 мин 30 с", text)
+
+    def test_why_slow(self):
+        verdict = lambda *a: home.slow_lines(*a)[-1]
+        self.assertIn("с роутером", verdict({}, [90] * 10, [95] * 10))
+        self.assertIn("game.exe", verdict(
+            {"game.exe": 10 ** 6, core.UNKNOWN: 10 ** 7}, [2] * 10, [20] * 10))
+        self.assertIn("всё в порядке", verdict({}, [None] * 10, [20] * 10))
+
+
+class AdapterTests(unittest.TestCase):
+    def test_the_routing_table_is_asked_if_the_configuration_fails(self):
+        with mock.patch.object(winnet, "powershell",
+                               return_value='[null]') as run:
+            self.assertEqual(winnet.adapters(), [])
+        script = run.call_args[0][0]
+        self.assertTrue(script.startswith("try{"))
+        self.assertLess(script.index("Get-NetIPConfiguration"),
+                        script.index("}catch{"))
+        self.assertLess(script.index("}catch{"),
+                        script.index("Group-Object InterfaceIndex"))
+
+
+class HomeWindowTests(unittest.TestCase):
+    setUp = Version19Tests.setUp
+    open = Version19Tests.open
+    destroy = Version19Tests.destroy
+
+    def add(self, name):
+        path = os.path.join(os.path.dirname(self.app.store.path), name)
+        open(path, "w").close()
+        self.app.paths[name] = [path]
+        self.app.store.add(name, 1000, 1000)
+
+    def test_one_program_alone_and_back(self):
+        app = self.app
+        self.add("game.exe")
+        self.add("chat.exe")
+        app.store.add("a.exe", 1, 1)
+        with mock.patch.object(main.winnet, "block"), \
+                mock.patch.object(main.winnet, "unblock"):
+            self.assertEqual(app.start_solo("game.exe", 30), [])
+            self.assertEqual(set(app.store.data["pause"]),
+                             {"a.exe", "chat.exe"})
+            self.add("late.exe")  # appears while the mode is on
+            app.solo_step()
+            self.assertIn("late.exe", app.store.data["blocked"])
+            app.stop_solo()
+        self.assertEqual(app.store.data["blocked"], {})
+        self.assertNotIn("solo", app.store.data)
+
+    def test_lifting_all_pauses_ends_the_mode(self):
+        app = self.app
+        self.add("game.exe")
+        app.store.add("a.exe", 1, 1)
+        with mock.patch.object(main.winnet, "block"), \
+                mock.patch.object(main.winnet, "unblock"):
+            app.start_solo("game.exe", 30)
+            app.lift_pauses()
+            app.solo_step()
+        self.assertEqual(app.store.data["blocked"], {})
+
+    def test_a_failed_return_is_tried_again_at_once(self):
+        app = self.app
+        self.add("game.exe")
+        app.store.add("a.exe", 1, 1)
+        with mock.patch.object(main.winnet, "block"):
+            app.start_solo("game.exe", 30)
+        with mock.patch.object(main.winnet, "unblock", side_effect=OSError("x")):
+            self.assertTrue(app.end_solo())
+        with mock.patch.object(main.winnet, "unblock"):
+            app.check_pauses()
+        self.assertEqual(app.store.data["blocked"], {})
+
+    def test_the_mode_survives_a_restart(self):
+        state = {"name": "g.exe", "until": 2000000000, "paused": {"a.exe": 1}}
+        self.assertEqual(core.clean_state({"solo": state})["solo"], state)
+        self.assertNotIn("solo", core.clean_state({"solo": {"name": 1}}))
+
+    def test_sleep_after_every_download(self):
+        app = self.app
+        app.monitor = mock.Mock()
+        app.wait_all_done("sleep")
+        for received in [10 ** 6] * 6 + [0] * 31:
+            app.flows = {"a.exe": (0, received)}
+            app.all_done_step(1.0)
+        self.assertIsNone(app.all_done)
+        self.assertEqual(app.power, ["sleep", None])
+
+    def test_names_with_a_broken_character_in_reports(self):
+        app = self.app
+        app.background = lambda work, done, failed=None: done(work())
+        app.say = mock.Mock()
+        connections = [("TCP", "0.0.0.0:80", "0.0.0.0:0", "LISTENING", 7)]
+        with mock.patch.object(main.winnet, "connections",
+                               return_value=connections), \
+                mock.patch.object(main.winnet, "process_path",
+                                  return_value="/x/bad\udc80.exe"):
+            app.find_port(80)
+        app.say.call_args[0][0].encode("utf-8")  # no lone surrogate left
 
 
 if __name__ == "__main__":

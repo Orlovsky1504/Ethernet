@@ -442,6 +442,7 @@ class Extras:
         self.add_profile_menu(menu)
         self.add_focus_menu(menu)
         self.add_assist_menu(menu)
+        self.add_home_menu(menu)
         menu.add_command(
             label=("✓ " if self.store.data.get("budget") else "")
             + "Разовый бюджет трафика…", command=self.ask_budget)

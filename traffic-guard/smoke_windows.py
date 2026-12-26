@@ -51,12 +51,16 @@ check(info.get("CompanyName") and info.get("FileDescription"),
 found = winnet.adapters()
 check(found, "adapter with a gateway")
 check(found[0]["name"] in winnet.interfaces(), "interface list")
+by_route = winnet.adapters(winnet.ADAPTERS_BY_ROUTE)
+check(any(a["ip"] == found[0]["ip"] and a["gateway"] == found[0]["gateway"]
+          for a in by_route), f"the same from the routing table ({by_route})")
 check(winnet.ping(found[0]["ip"], found[0]["ip"]) is not None, "ICMP ping")
 
 cards = winnet.links()
 check(found[0]["index"] in cards and cards[found[0]["index"]]["rx"] > 0,
       "link speed of the adapter")
 check(isinstance(wlan.wifi(), dict), "WLAN API (the runner has no Wi-Fi)")
+check(isinstance(wlan.profiles(), list), "saved Wi-Fi networks")
 try:  # outside servers: report, but do not fail the build because of them
     result = speed.measure(seconds=4, warmup=1)
     step(f"speed test {result['mbit']:.0f} Mbit/s, {result['server']}")
