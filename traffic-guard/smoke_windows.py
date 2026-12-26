@@ -16,6 +16,7 @@ import urllib.request
 import core
 import main
 import speed
+import toolbox
 import winnet
 import wlan
 from etw import TrafficMonitor
@@ -209,11 +210,50 @@ with tempfile.TemporaryDirectory() as folder:
         check(not winnet.is_blocked(program) and not winnet.is_blocked(moved),
               "pause ends by itself")
         check(not errors, f"no errors in the window ({errors})")
+        # 1.17: the upload cap, devices of the network, profiles.
+        def qos_settled():
+            """Until Windows has the rules that are wanted right now."""
+            end = time.monotonic() + 180
+            while time.monotonic() < end:
+                app.priority_step()
+                if app.qos_thread:
+                    app.qos_thread.join(90)
+                while not app.jobs.empty():
+                    app.jobs.get()()
+                wanted = app.wanted_qos(app.store.data.get("priority"),
+                                        app.priority_active())
+                if app.qos_applied == wanted:
+                    return
+
+        qos_settled()
+        app.set_cap(name, 100)
+        qos_settled()
+        check(name in winnet.qos_names(),
+              f"upload cap in Windows ({winnet.qos_names()})")
+        app.set_cap(name, 0)
+        qos_settled()
+        check(winnet.qos_names() == [], "upload cap removed")
+        own = winnet.adapters()[0]["ip"]
+        gateway = winnet.adapters()[0]["gateway"]
+        winnet.ping(own, gateway)
+        table = winnet.arp(own)
+        rows = toolbox.parse_arp(table)
+        check(rows, f"devices of the local network ({table[:600]!r})")
+        check(app.save_profile("smoke") is None
+              and app.apply_profile("smoke") == [], "profile saved and applied")
+        app.show_devices()
+        end = time.monotonic() + 60
+        while app.busy and time.monotonic() < end:
+            root.update()
+            time.sleep(0.05)
+        check(not app.busy and not errors,
+              f"window of devices ({app.devices_label.cget('text')})")
+        app.devices_window.destroy()
+
         app.set_priority(name, True)
         app.speed = {name: 100_000}
         app.priority_step()
-        app.qos_thread.join(90)
-        root.update()
+        qos_settled()
         app.refresh()
         root.update()
         check(app.priority_active() and name in winnet.qos_names(),

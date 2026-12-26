@@ -149,7 +149,8 @@ class Polish:
                   active_only=bool(self.active_only.get()),
                   filter=self.filter_key)
         if getattr(self, "tree", None):
-            ui["widths"] = {key: int(self.tree.column(key, "width")) for key in
+            ui["widths"] = {key: min(max(int(self.tree.column(key, "width")), 1),
+                                     2000) for key in
                             ("speed", "down", "up", "today", "limit")}
         # A hidden or minimized window has no size worth keeping.
         state = self.root.state()

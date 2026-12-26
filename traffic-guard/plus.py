@@ -30,7 +30,8 @@ class Plus:
         bar.pack(side="bottom", fill="x", pady=(px(10), 0))
         for text, command in (("Лимит на месяц…", self.month_limit),
                               ("Докупил пакет…", self.buy_package),
-                              ("Цена за ГБ…", self.ask_price)):
+                              ("Цена за ГБ…", self.ask_price),
+                              ("На что хватит?", self.show_left)):
             ttk.Button(bar, text=text, command=command).pack(
                 side="left", padx=(0, px(8)))
         self.budget_chart = BudgetChart(box, self.theme, 260)
