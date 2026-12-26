@@ -29,6 +29,7 @@ import plus
 import tariff
 import toolkit
 import polish
+import smart
 import etw
 import main
 import meter
@@ -1535,9 +1536,9 @@ class Version19Tests(unittest.TestCase):
 
         def answer(*_, **__):
             self.app.selected = lambda: None
-            return 5
+            return "5"
 
-        with mock.patch("extras.simpledialog.askinteger", answer):
+        with mock.patch("extras.simpledialog.askstring", answer):
             self.app.pause_custom()
         self.assertIn("a.exe", self.app.store.data["pause"])
 
@@ -3117,6 +3118,7 @@ class Version119Tests(Version115Tests):
         app = self.app
         app.store.add("a.exe", 100, 100, day="2026-03-04")   # Wednesday
         app.store.add("b.exe", 0, 100, day="2026-02-25")     # the week before
+        app.store.add("b.exe", 0, 1, day="2026-02-16")       # recorded earlier
         app.store.add("c.exe", 9, 9, day="2026-03-09")       # this week
         text = assist.week_summary(app.store, "2026-03-11")
         self.assertIn("02.03–08.03: 200 Б", text)
@@ -3194,6 +3196,164 @@ class Version119Tests(Version115Tests):
         for key in good:
             if key != "later":
                 self.assertNotIn(key, bad)
+
+
+class Version120Tests(Version115Tests):
+    """The search among functions, unusual use, new devices, the pace of the
+    day, pauses typed as time and the fixes of 1.20."""
+
+    def days_ago(self, count):
+        return (datetime.date.today()
+                - datetime.timedelta(days=count)).isoformat()
+
+    # ----- fixes ------------------------------------------------------------
+    def test_digest_waits_for_the_end_of_quiet_hours(self):
+        data = self.app.store.data
+        self.app.store.add("a.exe", 1, 1, day=self.days_ago(1))
+        data.update(daily_digest=True, quiet=True)
+        data.pop("digest_day", None)
+        self.app.alert.reset_mock()
+        self.app.digest_step()
+        self.assertNotIn("digest_day", data)
+        data["quiet"] = False
+        self.app.digest_step()
+        self.app.alert.assert_called_once()
+
+    def test_milestones_start_anew_with_an_empty_history(self):
+        data = {"days": {}, "milestone_done": [core.today(), 5],
+                "unusual_done": {"a.exe": core.today()}}
+        overview.clear_history(data)
+        self.assertNotIn("milestone_done", data)
+        self.assertNotIn("unusual_done", data)
+
+    def test_milestone_from_a_file_skips_what_is_used(self):
+        self.app.store.add("a.exe", 0, 500 << 20)
+        self.app.alert.reset_mock()
+        self.app.apply_settings({"milestone_mb": 100})
+        self.app.milestone_step()
+        self.app.alert.assert_not_called()
+        self.assertEqual(self.app.store.data["milestone_done"][1], 5)
+
+    def test_compact_view_keeps_tool_windows(self):
+        self.app.show_journal()
+        window = self.app.journal_window
+        self.app.toggle_compact()
+        self.assertTrue(window.winfo_exists())
+        self.assertFalse(self.app.cards_row.winfo_manager())
+        self.app.toggle_compact()
+
+    def test_week_is_not_compared_with_a_part_of_a_week(self):
+        monday = datetime.date.fromisoformat(assist.monday())
+        for back in range(1, 9):
+            self.app.store.add(
+                "a.exe", 0, 100,
+                day=(monday - datetime.timedelta(days=back)).isoformat())
+        self.assertNotIn("позапрошлой", assist.week_summary(self.app.store))
+
+    def test_outage_over_midnight_names_both_dates(self):
+        start = int(datetime.datetime(2026, 3, 1, 23, 50).timestamp())
+        text = analysis.provider_report(
+            {"outages": [[start, start + 1200]]}, now=start + 3600)
+        self.assertIn("— 02.03.2026 00:10", text)
+
+    # ----- unusual use and the pace of the day ------------------------------
+    def test_unusual_use_is_reported_once_a_day(self):
+        app, store = self.app, self.app.store
+        for back in (1, 2, 3):
+            store.add("a.exe", 0, 100 << 20, day=self.days_ago(back))
+            store.add("b.exe", 0, 900 << 20, day=self.days_ago(back))
+        store.add("a.exe", 0, 400 << 20)
+        store.add("b.exe", 0, 900 << 20)  # usual for it
+        app.alert.reset_mock()
+        app.unusual_step(now=1000)
+        app.alert.assert_not_called()  # switched off
+        app.toggle_unusual()
+        app.unusual_step(now=1000)
+        text = app.alert.call_args[0][1]
+        self.assertIn("a.exe", text)
+        self.assertNotIn("b.exe", text)
+        app.unusual_step(now=2000)
+        app.alert.assert_called_once()
+
+    def test_unusual_use_needs_some_history(self):
+        self.app.store.add("a.exe", 0, 900 << 20)
+        self.assertEqual(smart.unusual(self.app.store), [])
+
+    def test_today_is_compared_with_the_usual_hour(self):
+        store = self.app.store
+        now = datetime.datetime(2026, 3, 10, 12, 30)
+        for day in ("2026-03-07", "2026-03-08", "2026-03-09"):
+            store.add("a.exe", 0, 100, day=day, hour=9)
+            store.add("a.exe", 0, 100, day=day, hour=12)
+            store.add("a.exe", 0, 999, day=day, hour=20)
+        store.add("a.exe", 0, 300, day="2026-03-10", hour=10)
+        self.assertEqual(smart.usual_by_now(store, now), (300, 150))
+        self.assertIn("+100%", smart.pace_text((300, 150)))
+        self.assertIsNone(smart.usual_by_now(
+            store, datetime.datetime(2026, 3, 8, 12)))
+        self.assertEqual(smart.pace_text(None), "")
+
+    # ----- new devices -------------------------------------------------------
+    def test_only_new_devices_of_a_known_network_are_news(self):
+        app, data = self.app, self.app.store.data
+        router, phone, guest = (
+            ("10.0.0.1", "aa-00-00-00-00-01"),
+            ("10.0.0.2", "aa-00-00-00-00-02"),
+            ("10.0.0.3", "aa-00-00-00-00-03"))
+        data["device_watch"] = True
+        app.alert.reset_mock()
+        app.device_watch_done(("10.0.0.1", [router, phone]))  # first look
+        app.alert.assert_not_called()
+        app.device_watch_done(("10.0.0.1", [router, phone, guest]))
+        self.assertIn(guest[1], app.alert.call_args[0][1])
+        app.alert.reset_mock()
+        app.device_watch_done(("10.1.0.1", [
+            ("10.1.0.1", "bb-00-00-00-00-01"),
+            ("10.1.0.2", "bb-00-00-00-00-02")]))  # another network
+        app.alert.assert_not_called()
+        app.device_watch_done(None)
+        app.alert.assert_not_called()
+
+    def test_network_is_not_scanned_unless_asked(self):
+        with mock.patch.object(main.winnet, "adapters") as adapters:
+            self.app.device_step(now=10 ** 9)
+        adapters.assert_not_called()
+        self.assertFalse(self.app.device_scanning)
+
+    # ----- pause, search, settings -------------------------------------------
+    def test_pause_is_typed_as_length_or_time(self):
+        now = datetime.datetime(2026, 3, 10, 18, 0, 30)
+        for text, minutes in (("45", 45), (" 2 ч ", 120), ("1ч 30м", 90),
+                              ("18:30", 30), ("до 17:00", 1380),
+                              ("90 мин", 90)):
+            self.assertEqual(smart.parse_pause(text, now), minutes, text)
+        for bad in ("", "0", "25:00", "час", "-5", "1441", "25 ч"):
+            self.assertIsNone(smart.parse_pause(bad, now), bad)
+
+    def test_every_function_can_be_found(self):
+        app = self.app
+        app.show_palette()
+        app.palette_query.set("мини ффф")
+        self.assertEqual(app.palette_list.size(), 0)
+        app.palette_query.set("МИНИ-ок")
+        self.assertEqual(app.palette_list.get(0), "Мини-окно")
+        app.palette_query.set("страница истор")
+        window = app.palette_window
+        app.run_palette()
+        self.assertFalse(window.winfo_exists())
+        self.assertEqual(app.page, "history")
+        titles = [title for title, _ in app.functions()]
+        self.assertEqual(len(titles), len(set(titles)))
+        self.assertIn("Программа: a.exe", titles)
+        self.assertFalse([t for t in titles if "DNS" in t.upper()])
+
+    def test_new_settings_are_kept(self):
+        data = {"unusual_alert": True, "device_watch": True,
+                "unusual_done": {"a.exe": core.today(), "b.exe": 5}}
+        clean = core.clean_state(data)
+        self.assertEqual(clean["unusual_done"], {"a.exe": core.today()})
+        saved = tools.read_backup(tools.backup_text(data))
+        self.assertTrue(saved["unusual_alert"] and saved["device_watch"])
 
 
 if __name__ == "__main__":

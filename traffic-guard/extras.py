@@ -10,6 +10,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import core
+import smart
 import tariff
 import tools
 import watch
@@ -161,11 +162,19 @@ class Extras:
         name = self.selected()
         if not name:
             return
-        minutes = simpledialog.askinteger(
-            "Пауза", "На сколько минут закрыть сеть?", minvalue=1,
-            maxvalue=24 * 60, parent=self.root, initialvalue=30)
-        if minutes:  # the table may have changed while the box was open
-            self.pause_selected(minutes, name)
+        text = simpledialog.askstring(
+            "Пауза", "Насколько закрыть сеть?\nМинуты (45), часы (2 ч, 1ч 30м) "
+            "или время, до которого (18:30).", parent=self.root,
+            initialvalue="30")
+        if text is None:
+            return
+        minutes = smart.parse_pause(text)
+        if minutes is None:
+            messagebox.showerror(
+                "Пауза", "Не понял. Примеры: 45, 2 ч, 18:30 (не дольше суток).")
+            return
+        # The table may have changed while the box was open.
+        self.pause_selected(minutes, name)
 
     # ----- new programs ---------------------------------------------------
     def notify_step(self):
@@ -400,6 +409,7 @@ class Extras:
                 error = self.set_schedule(name, new, days)
                 if error:
                     errors.append(f"{name}: {error}")
+        step = data.get("milestone_mb")
         data["notify_new"] = settings.get("notify_new", False)
         for key in ("upload_alert", "speed_bits", "notes", "hidden", "quiet",
                     "daily_digest", "price", "day_norm", "cover_all", "pinned",
@@ -407,15 +417,22 @@ class Extras:
                     "tariff_mbit", "download_alert", "upload_caps",
                     "quiet_hours", "devices", "profiles", "network_profiles",
                     "pay", "sites",
-                    "milestone_mb", "weekly", "online_alert"):
+                    "milestone_mb", "weekly", "online_alert",
+                    "unusual_alert", "device_watch"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
         self.monitor.skip_lan = bool(data.get("skip_lan"))
+        if data.get("milestone_mb") != step:
+            # What is used already is not news, the same as when typed.
+            self.set_milestone(data.get("milestone_mb", 0))
         self.save()
         return errors
 
     def settings_menu(self):
         menu = self.new_menu()
+        menu.add_command(label="Найти функцию… (Ctrl+P)",
+                         command=self.show_palette)
+        menu.add_separator()
         menu.add_command(label="Сохранить в файл…", command=self.export_settings)
         menu.add_command(label="Загрузить из файла…",
                          command=self.import_settings)
@@ -432,6 +449,10 @@ class Extras:
                  self.toggle_upload_alert),
                 ("download_alert", "Предупреждать о большой загрузке",
                  self.toggle_download_alert),
+                ("unusual_alert", "Предупреждать о необычном расходе",
+                 self.toggle_unusual),
+                ("device_watch", "Сообщать о новых устройствах в сети",
+                 self.toggle_device_watch),
                 ("quiet", "Тихий режим (только в журнал)", self.toggle_quiet),
                 ("quiet_hours", "Тихие часы…", self.ask_quiet_hours),
                 ("daily_digest", "Итоги вчерашнего дня при запуске",

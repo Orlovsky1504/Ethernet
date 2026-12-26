@@ -104,7 +104,9 @@ def provider_report(data, days=30, now=None):
         lines.append(f"Самый долгий: {stamp(longest[0])}, "
                      f"{_length(longest[1] - longest[0])}.")
         for start, end in outages:
-            lines.append(f"  {stamp(start)} — {stamp(end, '%H:%M')}  "
+            same = stamp(start, "%x") == stamp(end, "%x")
+            until = stamp(end, "%H:%M" if same else "%d.%m.%Y %H:%M")
+            lines.append(f"  {stamp(start)} — {until}  "
                          f"({_length(end - start)})")
     else:
         lines.append("Обрывов не записано.")

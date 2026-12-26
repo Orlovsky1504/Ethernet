@@ -32,6 +32,7 @@ from more import More
 from plus import Plus
 from polish import Polish
 from priority import Priority
+from smart_ui import Smart
 from theme import Theme
 from toolbox_ui import Toolbox
 from toolkit import Toolkit
@@ -53,7 +54,7 @@ def duration(seconds):
 
 
 class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
-          Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist):
+          Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart):
     route_group = "Скорость"  # the open tab of the connection page
 
     def __init__(self, root, data_path=DATA):
@@ -98,6 +99,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         self.init_toolbox()
         self.init_daily()
         self.init_assist()
+        self.init_smart()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -182,6 +184,9 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             self.nav[key].pack(fill="x", pady=px(1 if dense else 2))
             self.pages[key] = ttk.Frame(body)
             make(self.pages[key])
+        if not dense:  # on a small screen: Ctrl+P and the settings menu
+            ttk.Button(side, style="Nav.TButton", text="⌕ Найти функцию",
+                       command=self.show_palette).pack(fill="x", pady=px(2))
         for text, command in (("☰ Журнал", self.show_journal),
                               ("⚑ Правила", self.show_rules),
                               ("◔ Период", self.show_budget),
@@ -475,6 +480,8 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             self.milestone_step()
             self.weekly_step()
             self.later_step()
+            self.unusual_step()
+            self.device_step()
             self.notify_step()
             self.cover_new_paths()
             self.auto_step(elapsed)

@@ -248,8 +248,10 @@ def week_summary(store, day=None):
 
     lines = [f"Неделя {short(dates[0])}–{short(dates[-1])}: "
              f"{core.human(total)}"]
-    before = sum(week(2)[1].values())
-    if before:
+    earlier, apps_before = week(2)
+    before = sum(apps_before.values())
+    # A week begun before the first record would look far too small.
+    if before and min(store.data["days"]) <= earlier[0]:
         lines.append(f"К позапрошлой неделе: "
                      f"{round(100 * (total - before) / before):+d}%")
     best = max(dates, key=lambda d: sum(store.totals(d)))
