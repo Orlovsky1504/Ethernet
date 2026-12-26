@@ -2370,6 +2370,12 @@ class Version115Tests(unittest.TestCase):
         self.assertEqual(toolkit.hour_averages(store, "2026-03-03")[5], 750)
         self.app.show_records()
 
+    def test_hidden_window_is_not_taken_for_a_small_one(self):
+        self.app.layout_shown = None
+        with mock.patch.object(self.app.root, "winfo_height", return_value=200):
+            self.app.fit_layout()
+        self.assertEqual(self.app.layout_shown, (True, True))
+
     def test_small_window_keeps_the_table(self):
         app = self.app
         app.fit_layout(433)  # 1366x768 with a scaling of 150%

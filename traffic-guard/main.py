@@ -267,7 +267,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         bar = self.search_bar = ttk.Frame(frame)
         bar.pack(fill="x", pady=(0, px(4)))
         self.layout_shown = None  # new widgets: nothing is placed yet
-        self.fit_layout(10 ** 4 if self.root.winfo_height() <= 1 else None)
+        self.fit_layout()
         ttk.Label(bar, text="Поиск", style="Muted.TLabel").pack(side="left")
         self.search_entry = ttk.Entry(bar, textvariable=self.search, width=14)
         self.search_entry.pack(side="left", padx=px(8))

@@ -140,16 +140,21 @@ class Toolkit:
                 self.fit_layout()
 
         self.root.bind("<Configure>", resized, add="+")
+        self.root.bind("<Map>", resized, add="+")
 
     def fit_layout(self, height=None):
         """Small screens and large scaling: the graph and then the cards give
         their place to the table. height: unscaled pixels, the window's own
         if not given."""
         if height is None:
-            height = self.root.winfo_height()
-            if height <= 1:  # not on the screen yet
+            if self.root.winfo_ismapped() and self.root.winfo_height() > 1:
+                height = self.root.winfo_height() / self.theme.scale
+            elif self.layout_shown is None:
+                # Not on the screen (yet): its height says nothing. Everything
+                # is placed and fitted when the window appears.
+                height = CHART_FROM
+            else:
                 return
-            height /= self.theme.scale
         compact = bool(self.store.data.get("compact"))
         wanted = (not compact and height >= CARDS_FROM,
                   not compact and height >= CHART_FROM)
