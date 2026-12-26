@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.23.0"
+VERSION = "1.24.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"

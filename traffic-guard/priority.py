@@ -55,6 +55,8 @@ class Priority:
         if not active:
             self.priority_skipped.clear()
         wanted = core.priority_targets(rule) if active else []
+        solo = (data.get("solo") or {}).get("name")  # asked for by the user
+        wanted = [n for n in wanted if n != solo]
 
         for name in list(data.get("priority_blocked", {})):
             if name not in wanted and now >= self.priority_retry.get(name, 0):

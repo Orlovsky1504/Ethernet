@@ -37,6 +37,8 @@ class More:
     def close_more(self):
         """Before the widgets are rebuilt or destroyed."""
         self.stop_ping()
+        self.stop_signal()
+        self.signal_window = self.hours_window = None
         self.journal_window = self.week_window = self.ping_window = None
         self.budget_window = self.meter_window = None
         self.rules_window = self.records_window = None
@@ -236,6 +238,9 @@ class More:
         ttk.Label(box, style="Muted.TLabel", text=(
             f"Средний расход по полным дням с учётом: {counted}. Сегодня не "
             "входит.")).pack(anchor="w", pady=(0, px(8)))
+        ttk.Button(box, text="Карта по часам…",
+                   command=self.show_week_hours).pack(
+                       side="bottom", anchor="w", pady=(px(8), 0))
         chart = TopChart(box, self.theme, 250)
         chart.title = "В среднем за день"
         chart.pack(fill="both", expand=True)

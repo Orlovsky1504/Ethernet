@@ -4,6 +4,7 @@ The API is used instead of "netsh wlan", whose output is translated.
 Fixed-size types only, so the layouts can be checked on any system.
 """
 import ctypes as C
+import time
 import uuid
 
 u8, u16, u32, i32, u64 = (
@@ -242,6 +243,74 @@ def profiles():
     finally:
         api.WlanCloseHandle(handle, None)
     return found
+
+
+SCAN_WAIT = 4  # seconds Windows is given to hear the neighbours
+
+
+def networks(wait=SCAN_WAIT):
+    """[{"ssid", "quality", "khz"}] of every access point that is heard.
+
+    Returns [] on a PC without Wi-Fi. Raises PermissionError without access.
+    """
+    try:
+        api = C.WinDLL("wlanapi", winmode=0x800)  # System32 only
+    except OSError:
+        return []
+    pointer = C.c_void_p
+    api.WlanOpenHandle.argtypes = [u32, pointer, C.POINTER(u32),
+                                   C.POINTER(pointer)]
+    api.WlanCloseHandle.argtypes = [pointer, pointer]
+    api.WlanEnumInterfaces.argtypes = [pointer, pointer, C.POINTER(pointer)]
+    api.WlanScan.argtypes = [pointer, pointer, pointer, pointer, pointer]
+    api.WlanGetNetworkBssList.argtypes = [
+        pointer, pointer, pointer, u32, i32, pointer, C.POINTER(pointer)]
+    api.WlanFreeMemory.argtypes = [pointer]
+    api.WlanFreeMemory.restype = None
+    handle, version = pointer(), u32()
+    if api.WlanOpenHandle(2, None, C.byref(version), C.byref(handle)):
+        return []
+    found = []
+    try:
+        data = pointer()
+        if api.WlanEnumInterfaces(handle, None, C.byref(data)) or not data:
+            return []
+        try:
+            count = u32.from_address(data.value).value
+            guids = [(u8 * 16).from_buffer_copy(C.string_at(
+                data.value + InterfaceList.first.offset
+                + i * C.sizeof(Interface), 16)) for i in range(count)]
+        finally:
+            api.WlanFreeMemory(data)
+        for guid in guids:
+            api.WlanScan(handle, guid, None, None, None)
+        if guids:
+            time.sleep(wait)  # the list is filled meanwhile
+        for guid in guids:
+            data = pointer()
+            status = api.WlanGetNetworkBssList(
+                handle, guid, None, 3, 0, None, C.byref(data))
+            if status == ACCESS_DENIED:
+                raise PermissionError("location access")
+            if status or not data:
+                continue
+            try:
+                found += bss_entries(data.value)
+            finally:
+                api.WlanFreeMemory(data)
+    finally:
+        api.WlanCloseHandle(handle, None)
+    return found
+
+
+def bss_entries(address):
+    """The access points of a WLAN_BSS_LIST at the address."""
+    count = u32.from_address(address + 4).value
+    start = address + BssList.first.offset
+    entries = (BssEntry.from_address(start + i * C.sizeof(BssEntry))
+               for i in range(count))
+    return [{"ssid": e.ssid.text(), "quality": min(e.quality, 100),
+             "khz": e.frequency_khz} for e in entries]
 
 
 def _wide_text(address, limit=1 << 16):

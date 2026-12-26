@@ -71,8 +71,9 @@ class Daily:
             return
         for name, until in focus["paused"].items():
             if data.get("pause", {}).get(name) == until:
-                # A rule that stays is tried again when the pause is over.
-                self.unblock(name)
+                if self.unblock(name):
+                    # Over now: check_pauses tries again at once.
+                    data["pause"][name] = int(time.time())
         self.save()
 
     def stop_focus(self):

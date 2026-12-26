@@ -46,9 +46,21 @@ class Home:
         return "".join("\n" + line for line in lines)
 
     # ----- one program alone ------------------------------------------------
+    def is_solo(self, name):
+        return (self.store.data.get("solo") or {}).get("name") == name
+
+    def paused_by_mode(self, name):
+        """Paused by the focus or the economy mode, and not changed since."""
+        data = self.store.data
+        until = data.get("pause", {}).get(name)
+        made = ((data.get("focus") or {}).get("paused", {}),
+                data.get("saver_paused", {}))
+        return until is not None and any(m.get(name) == until for m in made)
+
     def can_solo(self, name):
         return (name not in core.PROTECTED and name != core.UNKNOWN
-                and (name not in self.store.data["blocked"] or self.held(name))
+                and (name not in self.store.data["blocked"] or self.held(name)
+                     or self.paused_by_mode(name))
                 and bool(self.known_paths(name)))
 
     def solo_targets(self, chosen):
@@ -83,6 +95,11 @@ class Home:
             return []
         if self.held(name):
             self.unblock(name)
+        data = self.store.data
+        focus = data.get("focus") or {}
+        for made in (focus.get("paused", {}), data.get("saver_paused", {})):
+            if name in made and data.get("pause", {}).get(name) == made[name]:
+                self.unblock(name)
         self.solo_retry.clear()
         self.store.data["solo"] = {
             "name": name, "until": int(time.time()) + minutes * 60,
@@ -242,7 +259,7 @@ class Home:
             self.wifi_window.destroy()
         px, c = self.theme.px, self.theme.c
         self.wifi_networks = networks
-        self.wifi_window, box = self.tool_window("Пароли Wi-Fi", 640, 480)
+        self.wifi_window, box = self.tool_window("Пароли Wi-Fi", 700, 480)
         ttk.Label(box, style="Muted.TLabel", text=(
             "Наведите камеру телефона на код, чтобы подключиться.")).pack(
                 anchor="w", pady=(0, px(8)))
@@ -266,6 +283,9 @@ class Home:
         self.wifi_copy = ttk.Button(bar, text="Копировать пароль",
                                     command=self.copy_wifi_password)
         self.wifi_copy.pack(side="left", padx=px(8))
+        self.wifi_save = ttk.Button(bar, text="QR в файл…",
+                                    command=self.save_wifi_qr)
+        self.wifi_save.pack(side="left")
         self.wifi_canvas = tk.Canvas(side, width=px(260), height=px(260),
                                      highlightthickness=0, background=c["bg"])
         self.wifi_canvas.pack(anchor="w")
@@ -299,7 +319,9 @@ class Home:
         self.wifi_show.config(text="Скрыть" if reveal else "Показать")
         self.wifi_show.state(state)
         self.wifi_copy.state(state)
-        self.draw_qr(home.wifi_qr_text(network))
+        text = home.wifi_qr_text(network)
+        self.wifi_save.state(["!disabled" if text else "disabled"])
+        self.draw_qr(text)
 
     def draw_qr(self, text):
         canvas = self.wifi_canvas
