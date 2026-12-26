@@ -22,6 +22,8 @@ import dashboard
 import journal
 import more
 import overview
+import plus
+import tariff
 import polish
 import etw
 import main
@@ -1814,6 +1816,138 @@ class Version111Tests(unittest.TestCase):
         self.app.toggle_theme()
         self.assertEqual(self.app.tree.selection(), ("a.exe",))
         self.assertIsNone(self.app.calendar_window)
+
+
+class Version112Tests(unittest.TestCase):
+    """Billing period, packages, price, daily norm, table and fixes."""
+
+    setUp = Version19Tests.setUp
+    open = Version19Tests.open
+    destroy = Version19Tests.destroy
+
+    MB = 1024 * 1024
+
+    def test_removed_statistics_let_the_limit_act_again(self):
+        store = self.app.store
+        store.set_limit("a.exe", 1, True)
+        store.add("a.exe", 2 * self.MB, 0)
+        self.assertEqual(len(store.exceeded()), 1)
+        overview.forget_program(store.data, "a.exe")
+        store.add("a.exe", 2 * self.MB, 0)
+        self.assertEqual(len(store.exceeded()), 1)
+        store.set_total_limit(1)
+        self.assertEqual(store.total_exceeded(), 1)
+        overview.clear_history(store.data)
+        store.add("a.exe", 2 * self.MB, 0)
+        self.assertEqual(store.total_exceeded(), 1)
+
+    def test_package_widens_this_month_only(self):
+        store = self.app.store
+        store.set_month_limit(10, 1)
+        store.add("a.exe", 0, 12 * self.MB, day="2026-03-05")
+        self.assertEqual(store.month_exceeded("2026-03-05"), 10)
+        store.add_package(3, "2026-03-05")
+        store.add_package(2, "2026-03-05")
+        self.assertEqual(store.month_quota("2026-03-31"), 15)
+        self.assertEqual(store.month_quota("2026-04-01"), 10)
+        self.assertIsNone(store.month_exceeded("2026-03-05"))
+        self.assertEqual(insight.daily_allowance(store, "2026-03-31"),
+                         3 * self.MB)
+        store.save()
+        self.assertEqual(core.Store(self.state).month_quota("2026-03-05"), 15)
+        store.add_package(0, "2026-03-05")
+        self.assertEqual(store.month_quota("2026-03-05"), 10)
+
+    def test_period_day_by_day(self):
+        store = self.app.store
+        store.set_month_limit(100, 10)
+        store.add("a.exe", 1, 2, day="2026-03-09")  # the month before
+        store.add("a.exe", 3, 4, day="2026-03-10")
+        store.add("a.exe", 5, 0, day="2026-03-12")
+        found = tariff.period(store, "2026-03-12")
+        self.assertEqual((found["start"], found["end"], found["left"]),
+                         ("2026-03-10", "2026-04-09", 29))
+        self.assertEqual(found["points"][:4], [
+            ("2026-03-10", 7), ("2026-03-11", 7), ("2026-03-12", 12),
+            ("2026-03-13", None)])
+        self.assertEqual(len(found["points"]), 31)
+
+    def test_price(self):
+        self.assertEqual(tariff.cost(100 * 1024 ** 3, 12.5), "1 250,00 ₽")
+        self.assertEqual(tariff.cost(100, None), "")
+        for typed, price in (("12,5", 12.5), ("abc", 12.5), ("0", None)):
+            with mock.patch.object(plus.simpledialog, "askstring",
+                                   return_value=typed), \
+                    mock.patch.object(plus.messagebox, "showerror"):
+                self.app.ask_price()
+            self.assertEqual(self.app.store.data.get("price"), price, typed)
+        self.assertIsNone(core.clean_state({"price": True}).get("price"))
+
+    def test_daily_norm_once_a_day(self):
+        store = self.app.store
+        store.set_month_limit(31, 1)
+        store.add("a.exe", 0, 20 * self.MB)
+        self.app.norm_step()
+        self.app.alert.assert_not_called()  # switched off
+        self.app.toggle_day_norm()
+        self.app.norm_step()
+        self.app.norm_step()
+        self.app.alert.assert_called_once()
+
+    def test_new_copies_of_blocked_programs(self):
+        self.app.store.data["blocked"] = {"a.exe": ["old"]}
+        self.app.paths["a.exe"] = [self.program]
+        self.app.block = mock.Mock(return_value=None)
+        self.app.cover_new_paths()
+        self.app.block.assert_not_called()
+        self.app.toggle_cover_all()
+        self.app.cover_new_paths()
+        self.app.block.assert_called_once_with("a.exe")
+
+    def test_table_as_text(self):
+        self.assertEqual(
+            tariff.table_text(["a", "b"], [["=x", 'q;"'], ["1\n2", ""]], ";"),
+            'a;b\n\'=x;"q;"""\n1 2;\n')
+        self.app.store.add("a.exe", 1, 1)
+        self.app.refresh()
+        self.app.copy_table()
+        self.assertIn("a.exe\t", self.app.root.clipboard_get())
+
+    def test_facts_about_a_program(self):
+        store = self.app.store
+        store.add("a.exe", 0, 100, day="2026-03-01")
+        store.add("a.exe", 0, 300, day="2026-03-04")
+        text = tariff.program_facts(store, "a.exe", "2026-03-05")
+        self.assertIn("с 01.03", text)
+        self.assertIn("дней в сети: 2", text)
+        self.assertIn("(04.03)", text)
+        self.assertEqual(tariff.program_facts(store, "b.exe"), "")
+
+    def test_search_in_the_journal(self):
+        self.app.log_event("Пауза: Steam.exe")
+        self.app.log_event("Связь пропала")
+        self.app.show_journal()
+        self.app.journal_query.set("steam пауза")
+        shown = self.app.journal_text.get("1.0", "end")
+        self.assertIn("Steam", shown)
+        self.assertNotIn("Связь", shown)
+
+    def test_import_replaces_the_month_limit_too(self):
+        self.app.store.set_month_limit(500, 7)
+        self.app.apply_settings({"limits": {}})
+        self.assertEqual(self.app.store.month(), {"mb": 0, "day": 7})
+
+    def test_period_window_and_theme(self):
+        self.app.store.set_month_limit(100, 1)
+        self.app.store.add("a.exe", 1, 1)
+        self.app.show_budget()
+        with mock.patch.object(plus.simpledialog, "askinteger",
+                               return_value=50):
+            self.app.buy_package()
+        self.assertIn("пакет 50", self.app.budget_label.cget("text"))
+        self.app.toggle_theme()
+        self.assertIsNone(self.app.budget_window)
+        self.app.refresh()
 
 
 if __name__ == "__main__":

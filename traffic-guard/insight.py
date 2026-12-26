@@ -60,7 +60,8 @@ def daily_allowance(store, day=None):
         return None
     day = day or core.today()
     before = store.month_used(day) - sum(store.totals(day))
-    return max(rule["mb"] * 1024 * 1024 - before, 0) // days_left(rule["day"], day)
+    quota = store.month_quota(day) * 1024 * 1024
+    return max(quota - before, 0) // days_left(rule["day"], day)
 
 
 def stats(history, unfinished=None):
@@ -116,7 +117,10 @@ def summary(store, day=None):
     used = store.month_used(day)
     line = f"За расчётный период: {core.human(used)}"
     if month["mb"]:
-        line += f" из {core.human(month['mb'] * 1024 * 1024)}"
+        line += f" из {core.human(store.month_quota(day) * 1024 * 1024)}"
+    if store.data.get("price"):
+        amount = f"{used / 1024 ** 3 * store.data['price']:.2f}"
+        line += f", стоимость ≈ {amount.replace('.', ',')} ₽"
     lines.append(line)
     top = sorted(store.usage(day).items(), key=lambda i: (-sum(i[1]), i[0]))
     if top:

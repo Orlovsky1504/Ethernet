@@ -32,6 +32,7 @@ HOTKEYS = (
     ("Ctrl+E", "экспорт истории в CSV"),
     ("Ctrl+C", "копировать сведения о выбранной программе"),
     ("Ctrl+J", "журнал событий"),
+    ("Ctrl+B", "расчётный период и пакеты"),
     ("F1", "эта справка"),
 )
 
@@ -169,7 +170,8 @@ class Polish:
         root.bind("<F1>", lambda _: self.show_help())
         for latin, cyrillic, run in (("m", "softsign", self.show_mini),
                                      ("e", "u", self.export),
-                                     ("j", "o", self.show_journal)):
+                                     ("j", "o", self.show_journal),
+                                     ("b", "i", self.show_budget)):
             for key in dashboard.ctrl_keys(latin, cyrillic):
                 root.bind(key, lambda _, run=run: run())
 
