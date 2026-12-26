@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.15.0"
+VERSION = "1.16.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
@@ -16,6 +16,7 @@ MAX_LIMIT_MB = 10 ** 9
 MAX_PRICE = 10 ** 6  # of one gigabyte
 MONTH = "*month*"  # key of the monthly limit in "alerted" and "warned"
 KEEP_DAYS = 62  # a billing month is never longer than what is stored
+KEEP_MONTHS = 120  # totals of calendar months outlive the days
 KEEP_SPEED_TESTS = 20
 KEEP_OUTAGES = 200
 KEEP_EVENTS = 200
@@ -102,7 +103,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "quiet", "daily_digest", "digest_day", "extra", "price", "day_norm",
          "norm_day", "cover_all", "allow", "compact", "on_top", "pinned",
          "watched_apps", "saver", "saver_done", "schedule_days", "skip_lan",
-         "auto_update", "update_day", "saver_paused")
+         "auto_update", "update_day", "saver_paused", "archive",
+         "tariff_mbit", "download_alert")
 
 
 def _count(value, high=2 ** 63):
@@ -210,6 +212,17 @@ def period_start(start_day, day=None):
     return start.isoformat()
 
 
+def month_sums(days):
+    """{"YYYY-MM": [sent, received]} of {date: {program: [sent, received]}}."""
+    sums = {}
+    for date, apps in days.items():
+        item = sums.setdefault(date[:7], [0, 0])
+        for sent, received in apps.values():
+            item[0] += sent
+            item[1] += received
+    return sums
+
+
 def clean_state(loaded):
     """Keep every usable value of a state file and drop the rest."""
     def section(key, keep):
@@ -235,6 +248,13 @@ def clean_state(loaded):
         data["hours"] = section("hours", lambda k, v: (
             _is_date(k) and isinstance(v, list) and len(v) == 24
             and all(map(_count, v))))
+    if "archive" in loaded:
+        data["archive"] = section("archive", lambda k, v: (
+            _is_date(k + "-01") and isinstance(v, list) and len(v) == 2
+            and all(map(_count, v))))
+    tariff = loaded.get("tariff_mbit")
+    if type(tariff) in (int, float) and 0 < tariff <= 10 ** 6:
+        data["tariff_mbit"] = tariff
     if isinstance(loaded.get("ping_host"), str):
         data["ping_host"] = loaded["ping_host"]
     for key, keep in (
@@ -281,7 +301,7 @@ def clean_state(loaded):
     for key in ("autostart", "watch", "auto_limit", "notify_new",
                 "speed_bits", "upload_alert", "quiet", "daily_digest", "day_norm",
                 "cover_all", "compact", "on_top", "saver", "skip_lan",
-                "auto_update"):
+                "auto_update", "download_alert"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
     for key, keep in (("speed_tests", _speed_test), ("outages", _outage),
@@ -379,6 +399,12 @@ class Store:
         if hour is not None:
             hours = self.data.setdefault("hours", {})
             hours.setdefault(day, [0] * 24)[hour] += sent + received
+        archive = self.data.get("archive")
+        if archive is None:  # first run of this version: take what is stored
+            archive = self.data["archive"] = month_sums(self.data["days"])
+        month = archive.setdefault(day[:7], [0, 0])
+        month[0] += sent
+        month[1] += received
         apps = self.data["days"].setdefault(day, {})
         item = apps.setdefault(name, [0, 0])
         item[0] += sent
@@ -392,7 +418,8 @@ class Store:
         return (set(self.usage(day)) | set(self.data["blocked"])
                 | set(self.data["limits"]) | set(self.data.get("schedules", {}))
                 | set(self.data.get("allow", {}))
-                | set(self.data.get("pinned", {})) | self._priority_name())
+                | set(self.data.get("pinned", {}))
+                | set(self.data.get("watched_apps", {})) | self._priority_name())
 
     def _priority_name(self):
         rule = self.data.get("priority")
@@ -629,6 +656,9 @@ class Store:
         hours = self.data.get("hours", {})
         for old in set(hours) - set(days):
             del hours[old]
+        archive = self.data.get("archive", {})
+        for old in sorted(archive)[:-KEEP_MONTHS]:
+            del archive[old]
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         with open(self.path + ".tmp", "w", encoding="utf-8") as f:
             # ASCII output: NTFS allows names that UTF-8 cannot encode.

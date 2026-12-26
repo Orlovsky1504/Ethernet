@@ -63,6 +63,7 @@ class Priority:
         for name in wanted:
             # Blocks made by the user, a limit or a pause are left alone.
             if (name in data["blocked"] or name in self.priority_skipped
+                    or name in data.get("allow", {})  # opened by the user
                     or now < self.priority_retry.get(name, 0)
                     or not self.known_paths(name)):
                 continue

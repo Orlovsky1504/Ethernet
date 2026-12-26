@@ -401,7 +401,8 @@ class Extras:
         data["notify_new"] = settings.get("notify_new", False)
         for key in ("upload_alert", "speed_bits", "notes", "hidden", "quiet",
                     "daily_digest", "price", "day_norm", "cover_all", "pinned",
-                    "watched_apps", "saver", "skip_lan", "auto_update"):
+                    "watched_apps", "saver", "skip_lan", "auto_update",
+                    "tariff_mbit", "download_alert"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
         self.monitor.skip_lan = bool(data.get("skip_lan"))
@@ -418,6 +419,8 @@ class Extras:
                 ("speed_bits", "Скорость в Мбит/с", self.toggle_bits),
                 ("upload_alert", "Предупреждать о большой отдаче",
                  self.toggle_upload_alert),
+                ("download_alert", "Предупреждать о большой загрузке",
+                 self.toggle_download_alert),
                 ("quiet", "Тихий режим (только в журнал)", self.toggle_quiet),
                 ("daily_digest", "Итоги вчерашнего дня при запуске",
                  self.toggle_digest),

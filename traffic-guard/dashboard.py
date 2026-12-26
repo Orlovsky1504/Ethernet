@@ -3,6 +3,7 @@ is connected now, digest of yesterday, removal of history, and keys that work
 with Caps Lock and the Russian layout."""
 import datetime
 import os
+import socket
 import subprocess
 import threading
 import tkinter as tk
@@ -145,6 +146,8 @@ class Dashboard:
             side="left")
         ttk.Button(bar, text="Копировать", command=lambda: self.copy_widget(
             self.online_text)).pack(side="left", padx=px(8))
+        ttk.Button(bar, text="Имена серверов",
+                   command=lambda: self.load_online(True)).pack(side="left")
         self.online_text = tk.Text(
             box, wrap="word", font=(self.theme.mono, 10), background=c["card"],
             foreground=c["text"], relief="flat", highlightthickness=0,
@@ -160,7 +163,7 @@ class Dashboard:
         self.online_text.insert("end", "\n".join(lines))
         self.online_text.config(state="disabled")
 
-    def load_online(self):
+    def load_online(self, with_names=False):
         window = self.online_window
         self.show_online_lines(window, ["Читаю…"])
 
@@ -173,7 +176,10 @@ class Dashboard:
         def work():
             try:
                 rows = overview.online_programs(winnet.connections(), program)
-                lines = overview.online_lines(rows) or [
+                names = overview.server_names(
+                    [h for row in rows for h in row[2][:4]],
+                    lambda h: socket.gethostbyaddr(h)[0]) if with_names else {}
+                lines = overview.online_lines(rows, names) or [
                     "Открытых соединений нет."]
             except (OSError, AttributeError, subprocess.SubprocessError) as e:
                 lines = [f"Не удалось прочитать: {e}"]

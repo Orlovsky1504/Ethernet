@@ -300,6 +300,22 @@ with tempfile.TemporaryDirectory() as folder:
         app.fit_layout(800)
         root.update()
         check(not errors, f"tools of 1.15 ({errors})")
+        app.set_tariff("100")
+        for show in (app.show_months, app.show_growth, app.show_speed_graph,
+                     app.show_provider_report):
+            show()
+            root.update()
+        app.show_online()
+        app.load_online(True)
+        until = time.monotonic() + 20
+        while time.monotonic() < until and "Читаю" in app.online_text.get(
+                "1.0", "end"):
+            root.update()
+            time.sleep(0.1)
+        check("Читаю" not in app.online_text.get("1.0", "end"),
+              "names of servers")
+        app.online_window.destroy()
+        check(not errors, f"tools of 1.16 ({errors})")
         app.store.export_csv(os.path.join(folder, "history.csv"))
         step("CSV export")
     finally:

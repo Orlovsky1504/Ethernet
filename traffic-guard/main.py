@@ -25,6 +25,7 @@ from etw import TrafficMonitor
 from extras import Extras
 from features import Features
 from handy import Handy
+from insights_ui import Insights
 from more import More
 from plus import Plus
 from polish import Polish
@@ -49,7 +50,7 @@ def duration(seconds):
 
 
 class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
-          Plus, Comfort, Handy, Toolkit):
+          Plus, Comfort, Handy, Toolkit, Insights):
     def __init__(self, root, data_path=DATA):
         self.root = root
         self.store = core.Store(data_path)
@@ -88,6 +89,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         self.init_comfort()
         self.init_handy()
         self.init_toolkit()
+        self.init_insights()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -141,6 +143,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         """(Re)create all widgets; also used to switch the theme."""
         self.close_more()
         self.close_dashboard()
+        self.close_insights()
         tree = getattr(self, "tree", None)
         chosen = tree.selection() if tree and tree.winfo_exists() else ()
         for child in self.root.winfo_children():
@@ -359,11 +362,13 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         summary = ttk.Frame(frame)
         summary.pack(fill="x", pady=(0, px(6)))
         for text, command in (("Рекорды…", self.show_records),
-                              ("По дням недели…", self.show_weekdays),
+                              ("Дни недели…", self.show_weekdays),
                               ("Категории…", self.show_kinds),
-                              ("Календарь…", self.show_calendar)):
-            ttk.Button(summary, text=text, command=command).pack(
-                side="right", padx=(self.theme.px(8), 0))
+                              ("Календарь…", self.show_calendar),
+                              ("По месяцам…", self.show_months),
+                              ("Что выросло…", self.show_growth)):
+            ttk.Button(summary, text=text, command=command, width=0).pack(
+                side="right", padx=(self.theme.px(4), 0))
         self.days_chart = DaysChart(frame, self.theme, 160)
         self.days_chart.pack(fill="x", pady=(0, px(8)))
         self.days_chart.on_pick = self.pick_day
@@ -446,6 +451,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
             current, down, up = self.collect()
             self.session_step(elapsed)
             self.upload_step()
+            self.big_download_step()
             self.download_step(elapsed)
             self.comfort_step(elapsed)
             self.speed = {k: v / elapsed for k, v in current.items()}
@@ -774,6 +780,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
                     label=("✓ " if mark == value else "    ") + label,
                     command=lambda v=value: self.mark_auto(item, v))
         self.add_toolkit_menu(menu, item)
+        self.add_category_menu(menu, item)
         menu.add_separator()
         self.add_allow_menu(menu, item)
         self.add_after_menu(menu, item)
@@ -870,10 +877,13 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
                 "Освободить канал", "Известных фоновых программ, которым ещё "
                 "открыта сеть, не замечено.")
             return
+        self.pause_many(names, "Освободить канал",
+                        "Закрыть этим программам сеть на 1 час?")
+
+    def pause_many(self, names, title, question):
+        """Ask, then pause these known background programs for an hour."""
         listed = "\n".join(f"{n} — {core.HINTS[n]}" for n in names)
-        if not messagebox.askyesno(
-                "Освободить канал", "Закрыть этим программам сеть на 1 час?"
-                f"\n\n{listed}"):
+        if not messagebox.askyesno(title, f"{question}\n\n{listed}"):
             return
         errors, paused = [], []
         for name in names:
@@ -884,7 +894,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
                 else:
                     paused.append(name)
         if paused:
-            self.log_event(f"Освободить канал, пауза на {FREE_MINUTES} мин: "
+            self.log_event(f"{title}, пауза на {FREE_MINUTES} мин: "
                            + ", ".join(paused))
         self.refresh()
         if errors:
@@ -1347,6 +1357,10 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         button(row, "История замеров", self.show_speed_tests)
         button(row, "Сколько качать?", self.calculator)
         button(row, "Мой IP", self.my_address)
+        row = group("Провайдер")
+        button(row, "Скорость по тарифу…", self.ask_tariff)
+        button(row, "График замеров", self.show_speed_graph)
+        button(row, "Отчёт для провайдера", self.show_provider_report)
         row = group("Диагностика")
         button(row, "Связь с роутером", self.check_link)
         button(row, "Почему нет интернета?", self.diagnose)
@@ -1447,6 +1461,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         self.say(f"Скорость загрузки: {result['mbit']:.1f} Мбит/с "
                  f"({result['mbit'] / 8:.1f} МБ/с), сервер {result['server']}, "
                  f"израсходовано {core.human(result['bytes'])}.")
+        if self.tariff_line(result["mbit"]):
+            self.say(self.tariff_line(result["mbit"]))
         if result["mbit"] > 0:
             seconds = 1024 ** 3 / (result["mbit"] * 125_000)
             self.say(f"1 ГБ скачается примерно за {duration(seconds)}.")

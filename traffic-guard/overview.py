@@ -1,6 +1,8 @@
 """Platform independent logic added in 1.11: kinds of programs, the calendar of
 traffic, the table filter, who is connected now and the digest of yesterday."""
 import datetime
+import threading
+import time
 
 import core
 
@@ -114,15 +116,44 @@ def online_programs(connections, name_of):
     return sorted(rows, key=lambda r: (-r[1], -r[3], r[0]))
 
 
-def online_lines(rows):
+def online_lines(rows, names=None):
+    """names: {address: name of the server} where one is known."""
+    names = names or {}
     lines = []
     for name, count, hosts, ports in rows:
         lines.append(f"{name}: соединений {count}, адресов {len(hosts)}, "
                      f"открытых портов {ports}")
         if hosts:
             more = f" … ещё {len(hosts) - 4}" if len(hosts) > 4 else ""
-            lines.append("    " + ", ".join(hosts[:4]) + more)
+            shown = [f"{names[h]} [{h}]" if h in names else h
+                     for h in hosts[:4]]
+            lines.append("    " + ", ".join(shown) + more)
     return lines
+
+
+def server_names(hosts, lookup, timeout=6.0, limit=60):
+    """{address: name} for those that answer in time.
+
+    lookup: address -> name, may raise OSError or take long.
+    """
+    found = {}
+
+    def ask(host):
+        try:
+            name = lookup(host)
+        except (OSError, UnicodeError):
+            return
+        if name and name != host:
+            found[host] = name
+
+    workers = [threading.Thread(target=ask, args=(h,), daemon=True)
+               for h in sorted(set(hosts))[:limit]]
+    for worker in workers:
+        worker.start()
+    end = time.monotonic() + timeout
+    for worker in workers:
+        worker.join(max(end - time.monotonic(), 0))
+    return dict(found)
 
 
 def digest(store, day=None):
@@ -141,8 +172,13 @@ def digest(store, day=None):
 
 def forget_program(data, name):
     """Remove the recorded traffic of one program from every day."""
-    for apps in data["days"].values():
-        apps.pop(name, None)
+    archive = data.get("archive", {})
+    for date, apps in data["days"].items():
+        pair = apps.pop(name, None)
+        month = archive.get(date[:7])
+        if pair and month:  # older months keep it: their days are gone
+            month[0] = max(month[0] - pair[0], 0)
+            month[1] = max(month[1] - pair[1], 0)
     # The count starts from zero, so the limit must be able to act again.
     data.get("alerted", {}).pop(name, None)
     data.get("warned", {}).pop(name, None)
@@ -151,6 +187,6 @@ def forget_program(data, name):
 def clear_history(data):
     """Remove all recorded traffic; rules and settings stay."""
     data["days"] = {}
-    for key in ("hours", "warned", "norm_day"):
+    for key in ("hours", "warned", "norm_day", "archive"):
         data.pop(key, None)
     data["alerted"] = {}
