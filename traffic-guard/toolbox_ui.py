@@ -290,12 +290,14 @@ class Toolbox:
         if not (self.devices_window and self.devices_window.winfo_exists()):
             return
         table = self.devices_tree
+        chosen = table.selection()
         table.delete(*table.get_children())
         seen = self.store.data.get("devices_seen", {})
         for address, mac in self.device_rows:
             table.insert("", "end", iid=address, values=(
                 address, mac, self.device_title(address, mac),
                 daily.seen_text(seen.get(mac))))
+        table.selection_set([a for a in chosen if table.exists(a)])
         self.devices_label.config(text=(
             f"Ответили или недавно были видны: {len(self.device_rows)} (без "
             "этого компьютера). Назовите свои устройства — незнакомые будут "

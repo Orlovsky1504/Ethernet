@@ -27,6 +27,7 @@ from etw import TrafficMonitor
 from extras import Extras
 from features import Features
 from handy import Handy
+from helpers_ui import Helpers
 from insights_ui import Insights
 from more import More
 from plus import Plus
@@ -54,7 +55,8 @@ def duration(seconds):
 
 
 class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
-          Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart):
+          Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
+          Helpers):
     route_group = "Скорость"  # the open tab of the connection page
 
     def __init__(self, root, data_path=DATA):
@@ -100,6 +102,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         self.init_daily()
         self.init_assist()
         self.init_smart()
+        self.init_helpers()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -489,6 +492,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             self.check_total()
             self.saver_step()
             self.update_step()
+            self.speed_daily_step()
             self.online_step()
             self.norm_step()
             self.digest_step()
@@ -791,6 +795,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
                     command=lambda m=minutes: self.pause_selected(m))
             inner.add_command(label="До конца дня", command=self.pause_today)
             inner.add_command(label="Своё время…", command=self.pause_custom)
+        self.add_extend_menu(menu, item)
         menu.add_command(label="Подробнее…", command=self.show_details)
         menu.add_command(
             label="Расписание…", command=self.ask_schedule,
@@ -854,6 +859,9 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
 
     def pause_menu(self):
         menu = self.new_menu()
+        choice = self.tree.selection()
+        if choice:
+            self.add_extend_menu(menu, choice[0])
         for minutes, title in PAUSES:
             menu.add_command(label=f"На {title}",
                              command=lambda m=minutes: self.pause_selected(m))
@@ -1413,6 +1421,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         button(row, "История замеров", self.show_speed_tests)
         button(row, "Сколько качать?", self.calculator)
         button(row, "Мой IP", self.my_address)
+        button(row, "Замеры в CSV…", self.save_speed_csv)
         row = group("Провайдер")
         button(row, "Скорость по тарифу…", self.ask_tariff)
         button(row, "График замеров", self.show_speed_graph)
@@ -1420,6 +1429,9 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         row = group("Диагностика")
         button(row, "Связь с роутером", self.check_link)
         button(row, "Почему нет интернета?", self.diagnose)
+        button(row, "Сведения о сети", self.network_info)
+        button(row, "Переподключить адаптер…", self.restart_adapter)
+        button(row, "Кто занял порт…", self.ask_port)
         row = group("Серверы и сайты")
         button(row, "Пинг сервера…", self.ping_server)
         button(row, "Проверить порт…", self.check_port)

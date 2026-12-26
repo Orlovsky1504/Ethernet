@@ -418,7 +418,7 @@ class Extras:
                     "quiet_hours", "devices", "profiles", "network_profiles",
                     "pay", "sites",
                     "milestone_mb", "weekly", "online_alert",
-                    "unusual_alert", "device_watch"):
+                    "unusual_alert", "device_watch", "speed_daily"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
         self.monitor.skip_lan = bool(data.get("skip_lan"))
@@ -457,6 +457,8 @@ class Extras:
                 ("quiet_hours", "Тихие часы…", self.ask_quiet_hours),
                 ("daily_digest", "Итоги вчерашнего дня при запуске",
                  self.toggle_digest),
+                ("speed_daily", "Замер скорости раз в день…",
+                 self.toggle_daily_speed),
                 ("day_norm", "Предупреждать о превышении дневной нормы",
                  self.toggle_day_norm),
                 ("cover_all", "Закрывать новые копии заблокированных",

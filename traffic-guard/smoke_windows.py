@@ -404,6 +404,28 @@ with tempfile.TemporaryDirectory() as folder:
         app.show_page("history")
         root.update()
         check(not errors, f"tools of 1.20 ({errors})")
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen()
+            port = server.getsockname()[1]
+            app.busy = False
+            app.log_lines.clear()
+            app.find_port(port)
+            deadline = time.monotonic() + 60
+            while app.busy and time.monotonic() < deadline:
+                root.update()
+                time.sleep(0.05)
+        check(any(f"PID {os.getpid()}" in line for line in app.log_lines),
+              f"the owner of a port is found ({app.log_lines})")
+        app.log_lines.clear()
+        app.network_info()
+        deadline = time.monotonic() + 90
+        while app.busy and time.monotonic() < deadline:
+            root.update()
+            time.sleep(0.05)
+        check(any("роутер" in line for line in app.log_lines),
+              f"facts about the connection ({app.log_lines})")
+        check(not errors, f"tools of 1.21 ({errors})")
         app.store.export_csv(os.path.join(folder, "history.csv"))
         step("CSV export")
     finally:

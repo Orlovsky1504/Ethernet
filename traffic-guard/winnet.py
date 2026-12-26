@@ -205,6 +205,14 @@ def set_metric(index, metric=None):
                f"-AddressFamily IPv4 {value}")
 
 
+def restart_adapter(name):
+    """Off and on again. The name is matched literally: no wildcards."""
+    powershell("$a=@(Get-NetAdapter | Where-Object Name -ceq "
+               f"{quoted(name)});"
+               "if(-not $a){throw 'adapter not found'};"
+               "$a | Restart-NetAdapter -Confirm:$false")
+
+
 def set_mtu(index, mtu):
     powershell(f"Set-NetIPInterface -InterfaceIndex {int(index)} "
                f"-AddressFamily IPv4 -NlMtuBytes {int(mtu)}")

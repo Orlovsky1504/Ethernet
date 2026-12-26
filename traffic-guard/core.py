@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.20.0"
+VERSION = "1.21.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
@@ -109,7 +109,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "network_profiles", "network_last", "devices_seen",
          "milestone_mb", "milestone_done", "weekly", "weekly_day",
          "online_alert", "wol", "later", "unusual_alert", "unusual_done",
-         "device_watch")
+         "device_watch", "speed_daily", "speed_day", "recent",
+         "last_adapter")
 
 
 def _count(value, high=2 ** 63):
@@ -271,6 +272,10 @@ def clean_state(loaded):
             "devices_seen", lambda _, d: d == "" or _is_date(d))
     if isinstance(loaded.get("sites"), list):
         data["sites"] = [s for s in loaded["sites"] if isinstance(s, str) and s]
+    if isinstance(loaded.get("recent"), list):
+        data["recent"] = [t for t in loaded["recent"] if isinstance(t, str)]
+    if isinstance(loaded.get("last_adapter"), str):
+        data["last_adapter"] = loaded["last_adapter"]
     if isinstance(loaded.get("network_last"), str):
         data["network_last"] = loaded["network_last"]
     pay = loaded.get("pay")
@@ -350,7 +355,7 @@ def clean_state(loaded):
                 "speed_bits", "upload_alert", "quiet", "daily_digest", "day_norm",
                 "cover_all", "compact", "on_top", "saver", "skip_lan",
                 "auto_update", "download_alert", "weekly", "online_alert",
-                "unusual_alert", "device_watch"):
+                "unusual_alert", "device_watch", "speed_daily"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
     for key, keep in (("speed_tests", _speed_test), ("outages", _outage),
@@ -358,7 +363,7 @@ def clean_state(loaded):
         if isinstance(loaded.get(key), list):
             data[key] = [item for item in loaded[key] if keep(item)]
     for key in ("digest_day", "norm_day", "update_day", "pay_reminded",
-                "weekly_day"):
+                "weekly_day", "speed_day"):
         if _is_date(loaded.get(key)):
             data[key] = loaded[key]
     extra = loaded.get("extra")
