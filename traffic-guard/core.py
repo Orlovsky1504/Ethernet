@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.16.0"
+VERSION = "1.17.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
@@ -104,7 +104,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "norm_day", "cover_all", "allow", "compact", "on_top", "pinned",
          "watched_apps", "saver", "saver_done", "schedule_days", "skip_lan",
          "auto_update", "update_day", "saver_paused", "archive",
-         "tariff_mbit", "download_alert")
+         "tariff_mbit", "download_alert", "upload_caps", "profiles",
+         "quiet_hours", "devices")
 
 
 def _count(value, high=2 ** 63):
@@ -252,6 +253,18 @@ def clean_state(loaded):
         data["archive"] = section("archive", lambda k, v: (
             _is_date(k + "-01") and isinstance(v, list) and len(v) == 2
             and all(map(_count, v))))
+    if "upload_caps" in loaded:
+        data["upload_caps"] = section("upload_caps", lambda _, v: (
+            _count(v, 10_000_000) and v >= 8))
+    if "devices" in loaded:
+        data["devices"] = section("devices", lambda _, s: (
+            isinstance(s, str) and 0 < len(s) <= NOTE_LENGTH))
+    if _window(loaded.get("quiet_hours")):
+        data["quiet_hours"] = loaded["quiet_hours"]
+    if "profiles" in loaded:
+        data["profiles"] = {
+            title: _profile(value) for title, value in section(
+                "profiles", lambda _, v: isinstance(v, dict)).items()}
     tariff = loaded.get("tariff_mbit")
     if type(tariff) in (int, float) and 0 < tariff <= 10 ** 6:
         data["tariff_mbit"] = tariff
@@ -324,6 +337,15 @@ def clean_state(loaded):
         if key in loaded and (loaded[key] is None or _count(loaded[key])):
             data[key] = loaded[key]
     return data
+
+
+def _profile(value):
+    """A saved set of rules and modes, cleaned like the settings themselves."""
+    keys = ("limits", "total_limit", "schedules", "schedule_days",
+            "auto_rules", "upload_caps", "saver", "quiet", "auto_limit")
+    # Only known keys go in: a profile can never hold further profiles.
+    clean = clean_state({k: value[k] for k in keys if k in value})
+    return {k: clean[k] for k in keys if k in clean}
 
 
 class Store:
@@ -419,7 +441,8 @@ class Store:
                 | set(self.data["limits"]) | set(self.data.get("schedules", {}))
                 | set(self.data.get("allow", {}))
                 | set(self.data.get("pinned", {}))
-                | set(self.data.get("watched_apps", {})) | self._priority_name())
+                | set(self.data.get("watched_apps", {}))
+                | set(self.data.get("upload_caps", {})) | self._priority_name())
 
     def _priority_name(self):
         rule = self.data.get("priority")
@@ -630,7 +653,8 @@ class Store:
                 | set(self.data.get("notes", {}))
                 | set(self.data.get("hidden", {}))
                 | set(self.data.get("pinned", {}))
-                | set(self.data.get("watched_apps", {})))
+                | set(self.data.get("watched_apps", {}))
+                | set(self.data.get("upload_caps", {})))
         for apps in self.data["days"].values():
             used.update(apps)
         paths = self.data.get("paths", {})

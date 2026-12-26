@@ -43,6 +43,9 @@ def rules_of(data, name):
     mark = data.get("auto_rules", {}).get(name)
     if mark:
         found.append("авто: фоновая" if mark == "bg" else "авто: не трогать")
+    cap = data.get("upload_caps", {}).get(name)
+    if cap:
+        found.append(f"отдача не выше {cap} КБ/с")
     for key, text in (("pinned", "закреплена"),
                       ("watched_apps", "сообщать о выходе в сеть"),
                       ("hidden", "скрыта")):
@@ -58,7 +61,7 @@ def ruled_programs(data):
     """[(program, [rules])] of all programs that have any, by name."""
     names = set(data["blocked"]) | set(data["limits"])
     for key in ("allow", "pause", "schedules", "auto_rules", "pinned",
-                "watched_apps", "hidden", "notes"):
+                "watched_apps", "hidden", "notes", "upload_caps"):
         names.update(data.get(key, {}))
     if data.get("priority"):
         names.add(data["priority"]["name"])
@@ -319,6 +322,8 @@ class Toolkit:
         self.awaited.pop(name, None)
         self.set_schedule(name, None)
         self.apply_limit(name, 0, False)
+        if name in data.get("upload_caps", {}):
+            self.set_cap(name, 0)
         error = self.unblock(name) if name in data["blocked"] else None
         for key in ("auto_rules", "pinned", "watched_apps", "hidden", "notes"):
             data.get(key, {}).pop(name, None)

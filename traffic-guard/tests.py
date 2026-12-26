@@ -31,6 +31,7 @@ import etw
 import main
 import meter
 import speed
+import toolbox
 import tools
 import update
 import watch
@@ -2629,6 +2630,176 @@ class Version116Tests(Version115Tests):
         lines = overview.online_lines(
             [("a.exe", 2, ["1.1.1.1", "2.2.2.2"], 0)], names)
         self.assertIn("one.example [1.1.1.1], 2.2.2.2", lines[1])
+
+
+class ToolboxTests(unittest.TestCase):
+    """1.17: upload caps, profiles, quiet hours, services, delay, devices."""
+
+    def test_parse_cap(self):
+        for text, kb in (("500", 500), ("2 МБ", 2048), ("1,5мб/с", 1536),
+                         ("300 КБ/с", 300), ("0", 0), ("7", None), ("", None),
+                         ("abc", None), ("-5", None), ("9" * 400, None)):
+            self.assertEqual(toolbox.parse_cap(text), kb, text)
+
+    def test_merge_caps_keeps_one_policy_a_program(self):
+        wanted = (("game.exe", "priority"), ("steam.exe", "throttle"),
+                  ("a.exe", 64_000))
+        merged = dict(toolbox.merge_caps(wanted, {
+            "game.exe": 100, "steam.exe": 1000, "a.exe": 100,
+            "b.exe": 8, "svchost.exe": 100}))
+        self.assertEqual(merged, {"game.exe": "priority",
+                                  "steam.exe": 1_000_000, "a.exe": 64_000,
+                                  "b.exe": 65536})
+        self.assertIs(toolbox.merge_caps(wanted, {}), wanted)
+
+    def test_cap_reaches_the_qos_script(self):
+        script = winnet.qos_script(toolbox.merge_caps((), {"a.exe": 100}))
+        self.assertIn("-ThrottleRateActionBitsPerSecond 819200", script)
+
+    def test_new_settings_are_kept_and_cleaned(self):
+        state = {
+            "upload_caps": {"a.exe": 100, "b.exe": 1, "c.exe": True},
+            "devices": {"aa-bb": "Телефон", "cc-dd": ""},
+            "quiet_hours": [1380, 420],
+            "profiles": {"Дом": {
+                "limits": {"a.exe": {"mb": 5, "block": True}},
+                "saver": False, "profiles": {"deeper": {}}}, "bad": 5}}
+        clean = core.clean_state(state)
+        self.assertEqual(clean["upload_caps"], {"a.exe": 100})
+        self.assertEqual(clean["devices"], {"aa-bb": "Телефон"})
+        self.assertEqual(clean["quiet_hours"], [1380, 420])
+        self.assertEqual(clean["profiles"], {"Дом": {
+            "limits": {"a.exe": {"mb": 5, "block": True}}, "saver": False}})
+        self.assertNotIn("quiet_hours", core.clean_state({"quiet_hours": [1]}))
+
+    def test_profile_replaces_rules_and_keeps_the_rest(self):
+        data = {"limits": {"a.exe": {"mb": 5, "block": False}},
+                "notes": {"a.exe": "x"}, "saver": True,
+                "upload_caps": {"a.exe": 50}}
+        settings = toolbox.with_profile(data, {"limits": {}})
+        self.assertEqual(settings["limits"], {})
+        self.assertEqual(settings["upload_caps"], {})
+        self.assertFalse(settings["saver"])
+        self.assertEqual(settings["notes"], {"a.exe": "x"})
+
+    def test_services(self):
+        def latency(targets, timeout):
+            return None if targets[0][0] == "b" else 12.0
+
+        found = toolbox.check_services(latency, (("A", "a"), ("B", "b")))
+        self.assertEqual(found, [("A", 12.0), ("B", None)])
+        self.assertIn("Не отвечают: B", toolbox.service_lines(found)[-1])
+
+    def test_delay_under_load(self):
+        answers = iter([20] * 6)
+        idle, loaded, result = toolbox.under_load(
+            lambda: next(answers, 250), lambda: time.sleep(2.2) or "r",
+            pause=0.01)
+        self.assertEqual((idle, loaded, result), (20, 250, "r"))
+        self.assertIn("Плохо", toolbox.load_verdict(idle, loaded))
+        self.assertIn("не удалось", toolbox.load_verdict(None, 5))
+
+    def test_parse_arp(self):
+        text = ("Интерфейс: 192.168.1.5 --- 0x5\r\n"
+                "  192.168.1.10          AA-BB-CC-00-11-22     x\r\n"
+                "  192.168.1.2           10-20-30-40-50-60     x\r\n"
+                "  192.168.1.255         ff-ff-ff-ff-ff-ff     x\r\n"
+                "  224.0.0.22            01-00-5e-00-00-16     x\r\n"
+                "  10.0.0.1              10-20-30-40-50-61     x\r\n")
+        self.assertEqual(toolbox.parse_arp(text, "192.168.1."), [
+            ("192.168.1.2", "10-20-30-40-50-60"),
+            ("192.168.1.10", "aa-bb-cc-00-11-22")])
+
+    def test_sweep_asks_every_neighbour(self):
+        asked = []
+        toolbox.sweep(toolbox.neighbours("192.168.1.5"), asked.append)
+        self.assertEqual(len(set(asked)), 253)
+        self.assertNotIn("192.168.1.5", asked)
+
+    def test_lasts_for(self):
+        lines = toolbox.lasts_for(3000 * 1024 * 1024)
+        self.assertIn("Видео 1080p (≈3000 МБ/ч): 1 ч 0 мин", lines)
+
+
+class Version117Tests(Version115Tests):
+    """1.17 in the window."""
+
+    def test_limit_block_can_be_made_permanent(self):
+        app = self.app
+        app.store.set_limit("a.exe", 1, True)
+        app.store.add("a.exe", 2_000_000, 0)
+        app.check_limits()
+        app.refresh()
+        app.tree.selection_set("a.exe")
+        app.update_actions()
+        self.assertFalse(app.actions[0].instate(["disabled"]))
+        self.assertEqual(app.row("a.exe")[0]["note"], "Лимит: закрыта до завтра")
+        with mock.patch.object(main.messagebox, "askyesno", return_value=True):
+            app.block_selected()
+        self.assertNotIn("a.exe", app.store.data["auto_blocked"])
+        self.assertIn("a.exe", app.store.data["blocked"])
+
+    def test_very_wide_column_is_not_taken_for_damage(self):
+        self.app.tree.column("today", width=5000)
+        self.app.remember_ui()
+        self.app.save()
+        self.assertIsNone(core.Store(self.state).damaged_copy)
+
+    def test_upload_cap(self):
+        app = self.app
+        with mock.patch.object(main.winnet, "set_qos") as set_qos:
+            app.set_cap("a.exe", 100)
+            app.qos_thread.join()
+        set_qos.assert_called_with((("a.exe", 819200),))
+        self.assertIn("отдача не выше 100 КБ/с",
+                      toolkit.rules_of(app.store.data, "a.exe"))
+        app.drop_rules("a.exe")
+        self.assertEqual(app.store.data["upload_caps"], {})
+        app.set_cap("svchost.exe", 100)
+        self.assertEqual(app.store.data["upload_caps"], {})
+
+    def test_profiles_switch_limits_and_modes(self):
+        app = self.app
+        app.apply_limit("a.exe", 500, False)
+        self.assertIsNone(app.save_profile(" Мобильный "))
+        app.apply_limit("a.exe", 0, False)
+        app.store.data["quiet"] = True
+        app.set_note("a.exe", "моя")
+        self.assertEqual(app.apply_profile("Мобильный"), [])
+        self.assertEqual(app.store.data["limits"]["a.exe"]["mb"], 500)
+        self.assertFalse(app.store.data["quiet"])
+        self.assertEqual(app.store.data["notes"], {"a.exe": "моя"})
+        app.save()
+        self.assertIsNone(core.Store(self.state).damaged_copy)
+        app.delete_profile("Мобильный")
+        self.assertEqual(app.store.data["profiles"], {})
+
+    def test_quiet_hours_keep_warnings_in_the_journal(self):
+        app = self.app
+        self.assertFalse(app.set_quiet_hours("когда-нибудь"))
+        now = datetime.datetime.now()
+        start, end = (now - datetime.timedelta(hours=1),
+                      now + datetime.timedelta(hours=1))
+        self.assertTrue(app.set_quiet_hours(f"{start:%H:%M}-{end:%H:%M}"))
+        main.App.alert(app, "T", "text")  # the set up replaces app.alert
+        self.assertIsNone(app.notice)
+        self.assertEqual(app.store.data["events"][-1][1], "T: text")
+        self.assertTrue(app.set_quiet_hours(""))
+        self.assertFalse(app.quiet_now())
+
+    def test_devices_window(self):
+        app = self.app
+        with mock.patch.object(app, "find_devices"):
+            app.show_devices()
+        app.devices_found(("192.168.1.1", [("192.168.1.1", "aa-bb")]))
+        app.set_device_name("aa-bb", "Дом")
+        self.assertEqual(app.devices_tree.set("192.168.1.1", "name"),
+                         "Дом (роутер)")
+
+    def test_what_the_rest_is_enough_for(self):
+        self.app.store.set_month_limit(10_000, 1)
+        self.app.show_left()
+        self.assertTrue(self.app.left_window.winfo_exists())
 
 
 if __name__ == "__main__":

@@ -41,6 +41,7 @@ class More:
         self.budget_window = self.meter_window = None
         self.rules_window = self.records_window = None
         self.power_window = None
+        self.devices_window = self.left_window = None
 
     def tool_window(self, title, width, height):
         px, c = self.theme.px, self.theme.c

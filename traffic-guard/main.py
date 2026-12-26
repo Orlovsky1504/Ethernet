@@ -31,6 +31,7 @@ from plus import Plus
 from polish import Polish
 from priority import Priority
 from theme import Theme
+from toolbox_ui import Toolbox
 from toolkit import Toolkit
 from widgets import (Card, DaysChart, HoursChart, MiniWindow, Notice,
                      SpeedChart, TopChart)
@@ -49,7 +50,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
+class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights):
     def __init__(self, root, data_path=DATA):
         self.root = root
@@ -90,6 +91,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         self.init_handy()
         self.init_toolkit()
         self.init_insights()
+        self.init_toolbox()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -551,6 +553,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         note, tag = core.HINTS.get(name, ""), ""
         if name in self.store.data["blocked"]:
             note, tag = "ЗАБЛОКИРОВАНО", "blocked"
+            if name in self.store.data.get("auto_blocked", {}):
+                note = "Лимит: закрыта до завтра"
             until = self.store.data.get("pause", {}).get(name)
             if until:
                 left = max(int(until - time.time() + 59) // 60, 0)
@@ -697,7 +701,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         alive = self.monitor.alive()
         text = "● Мониторинг идёт" if alive else "⚠ Мониторинг не работает"
         color = "accent" if alive else "danger"
-        if self.store.data.get("quiet"):
+        if self.quiet_now():
             text += "\nТихий режим"
         if self.firewall_off and self.store.data["blocked"]:
             text += "\n⚠ Брандмауэр выключен"
@@ -729,6 +733,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         first = self.is_priority(name)
         enabled = (
             free and (not blocked or paused or held
+                      or name in self.store.data.get("auto_blocked", {})
                       or bool(self.new_paths(name))),
             blocked, bool(name), known,
             free and known and (not blocked or held or paused)
@@ -781,6 +786,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
                     command=lambda v=value: self.mark_auto(item, v))
         self.add_toolkit_menu(menu, item)
         self.add_category_menu(menu, item)
+        self.add_cap_menu(menu, item)
         menu.add_separator()
         self.add_allow_menu(menu, item)
         self.add_after_menu(menu, item)
@@ -1285,7 +1291,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
 
     def alert(self, title, text):
         self.log_event(f"{title}: {text}")
-        if self.store.data.get("quiet"):
+        if self.quiet_now():
             return
         self.root.bell()
         if not (self.notice and self.notice.winfo_exists()):
@@ -1376,6 +1382,10 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         button(row, "Журнал обрывов", self.show_outages)
         button(row, "Монитор пинга", self.show_ping)
         button(row, "Кто сейчас в сети", self.show_online)
+        row = group("Дом и игры")
+        button(row, "Устройства в сети", self.show_devices)
+        button(row, "Сервисы доступны?", self.check_services)
+        button(row, "Пинг под нагрузкой", self.load_test)
 
         bottom = ttk.Frame(frame)
         bottom.pack(side="bottom", fill="x", pady=(px(12), 0))

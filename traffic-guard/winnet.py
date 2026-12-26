@@ -228,6 +228,15 @@ def connections():
     return tools.parse_netstat(p.stdout.decode("ascii", "replace"))
 
 
+def arp(source):
+    """The table of neighbours of the adapter with this address."""
+    p = run([system_exe("arp.exe"), "-a", "-N", source])
+    if p.returncode:
+        raise OSError("arp завершился с ошибкой")
+    # The data is ASCII; only the translated headings are not.
+    return p.stdout.decode("ascii", "replace")
+
+
 def file_info(path):
     """{"CompanyName": …, "FileDescription": …} from the properties of a file.
 
