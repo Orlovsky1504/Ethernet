@@ -153,6 +153,26 @@ def parse_number(text):
     return value if 0 < value < float("inf") else None
 
 
+UNITS = {"": 1, "м": 1, "мб": 1, "m": 1, "mb": 1,
+         "г": 1024, "гб": 1024, "g": 1024, "gb": 1024,
+         "т": 1024 ** 2, "тб": 1024 ** 2, "t": 1024 ** 2, "tb": 1024 ** 2}
+
+
+def parse_size(text, highest):
+    """Whole MB from "500", "1,5 ГБ" or "1 TB"; 0 is allowed, else None."""
+    compact = "".join((text or "").split()).lower().replace(",", ".")
+    number = compact.rstrip("".join(set("".join(UNITS))))
+    factor = UNITS.get(compact[len(number):])
+    try:
+        value = float(number)
+    except ValueError:
+        return None
+    if factor is None or not 0 <= value * factor <= highest:
+        return None
+    mb = round(value * factor)
+    return None if value and not mb else mb  # "0,1" must not remove a limit
+
+
 def split_address(text):
     """(host, port or None) from what people paste: a link, "host:port"."""
     text = (text or "").strip()

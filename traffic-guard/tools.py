@@ -11,7 +11,8 @@ BACKUP_MARK = "trafficguard_backup"
 BACKUP_KEYS = ("limits", "total_limit", "month_limit", "auto_rules",
                "schedules", "notify_new", "speed_bits", "upload_alert",
                "notes", "hidden", "quiet", "daily_digest", "price", "day_norm",
-               "cover_all")
+               "cover_all", "schedule_days", "pinned", "watched_apps",
+                "saver")
 
 
 def parse_range(text):
@@ -27,22 +28,66 @@ def parse_range(text):
     return None if start == end else [start, end]
 
 
+DAY_NAMES = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
+DAY_WORDS = {"будни": range(5), "выходные": range(5, 7)}
+
+
+def parse_days(text):
+    """[0..6] for "пн-пт", "сб, вс" or "будни"; [] for every day, None if
+    the text is not understood."""
+    days = set()
+    for part in re.split(r"[,;\s]+", re.sub(r"\s*[-–—]\s*", "-", text.lower())):
+        if not part:
+            continue
+        if part in DAY_WORDS:
+            days.update(DAY_WORDS[part])
+            continue
+        ends = part.split("-")
+        if len(ends) > 2 or any(e not in DAY_NAMES for e in ends):
+            return None
+        first, last = DAY_NAMES.index(ends[0]), DAY_NAMES.index(ends[-1])
+        # "пт-пн" goes over the end of the week.
+        days.update((first + i) % 7 for i in range((last - first) % 7 + 1))
+    return [] if len(days) == 7 else sorted(days)
+
+
+def parse_schedule(text):
+    """([start, end], days) for "23:00-07:00 пн-пт", else None."""
+    match = re.fullmatch(
+        r"\s*(\d{1,2}[:.]\d\d\s*[-–—]\s*\d{1,2}[:.]\d\d)(\s.*)?", text or "")
+    if not match:
+        return None
+    rule, days = parse_range(match[1]), parse_days(match[2] or "")
+    return None if rule is None or days is None else (rule, days)
+
+
+def days_text(days):
+    """"пн–пт" or "сб, вс"; "" for every day."""
+    if not days:
+        return ""
+    days = sorted(days)
+    if len(days) > 2 and days[-1] - days[0] == len(days) - 1:
+        return f"{DAY_NAMES[days[0]]}–{DAY_NAMES[days[-1]]}"
+    return ", ".join(DAY_NAMES[d] for d in days)
+
+
 def range_text(rule):
     return "{:02d}:{:02d}–{:02d}:{:02d}".format(
         *divmod(rule[0], 60), *divmod(rule[1], 60))
 
 
-def schedule_window(rule, now):
+def schedule_window(rule, now, days=None):
     """(start, end) of the window that contains now, or None.
 
-    A window whose end is before its start goes over midnight.
+    A window whose end is before its start goes over midnight. days: the
+    weekdays on which a window may start; None or empty for all of them.
     """
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
     for day in (-1, 0):  # it may have started yesterday
         start = midnight + datetime.timedelta(days=day, minutes=rule[0])
         length = (rule[1] - rule[0]) % (24 * 60)
         end = start + datetime.timedelta(minutes=length)
-        if start <= now < end:
+        if start <= now < end and (not days or start.weekday() in days):
             return start, end
     return None
 

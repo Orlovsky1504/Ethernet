@@ -74,10 +74,9 @@ class Plus:
                 "Пакет трафика", "Сначала задайте лимит на месяц: пакет "
                 "добавляется к нему.")
             return
-        mb = simpledialog.askinteger(
+        mb = self.ask_mb(
             "Пакет трафика", "Сколько МБ докуплено в этом расчётном периоде?\n"
-            f"Сейчас добавлено: {self.store.package()} МБ. 0 — убрать пакет.",
-            minvalue=0, maxvalue=core.MAX_LIMIT_MB, parent=self.root)
+            f"Сейчас добавлено: {self.store.package()} МБ. 0 — убрать пакет.")
         if mb is None:
             return
         self.store.add_package(mb)

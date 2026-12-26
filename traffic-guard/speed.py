@@ -16,6 +16,7 @@ SECONDS = 10
 WARMUP = 2            # connections are still speeding up; not measured
 MAX_BYTES = 1536 * 1024 * 1024  # never spend more than this on one test
 RETRIES = 3           # failures in a row before a connection gives up
+FIRST_BYTE = 5        # a slow mobile network may need this long to answer
 
 
 def _download(url, stop, add):
@@ -61,8 +62,9 @@ def _run(url, threads, seconds, warmup, max_bytes):
         now = time.monotonic()
         if mark is None and now - start >= warmup:
             with lock:
-                mark = now, total[0]
-            if not mark[1]:
+                if total[0]:
+                    mark = now, total[0]
+            if mark is None and now - start >= max(warmup, FIRST_BYTE):
                 break  # nothing at all arrived: try the next server
         if now - start >= seconds:
             break

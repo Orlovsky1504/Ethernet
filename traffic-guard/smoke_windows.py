@@ -6,6 +6,7 @@ It adds and removes a firewall rule and changes the update sharing policy
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -76,6 +77,21 @@ try:
     check(sent > 0 and received > 10_000, f"ETW counted {sent}/{received} bytes")
 finally:
     monitor.stop()
+
+with tempfile.TemporaryDirectory() as folder:
+    victim = os.path.join(folder, "tg end test.exe")
+    shutil.copy(winnet.system_exe("ping.exe"), victim)
+    running = subprocess.Popen([victim, "-n", "60", "127.0.0.1"],
+                               stdout=subprocess.DEVNULL)
+    try:
+        time.sleep(1)
+        check(running.poll() is None, "the program to end is running")
+        winnet.end_program("tg end test.exe")
+        running.wait(timeout=20)
+        step("taskkill ends a program")
+    finally:
+        running.kill()
+        running.wait()
 
 with tempfile.TemporaryDirectory() as folder:
     program = os.path.join(folder, "tg smoke test.exe")

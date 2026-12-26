@@ -809,8 +809,8 @@ class Version14Tests(unittest.TestCase):
         self.assertEqual(list(store.data["paths"]), ["kept.exe"])
 
     def test_removing_the_month_limit_asks_one_question(self):
-        with mock.patch.object(main.simpledialog, "askinteger",
-                               return_value=0) as ask:
+        with mock.patch("handy.simpledialog.askstring",
+                        return_value="0") as ask:
             self.app.month_limit()
         ask.assert_called_once()
 
@@ -1234,7 +1234,9 @@ class Version17Tests(Version14Tests):
 
         with mock.patch.object(core.os, "replace", locked_once):
             self.app.store.save()
-        self.assertEqual(len(calls), 2)
+        # The daily copy is renamed too; only the data file matters here.
+        self.assertEqual(
+            len([c for c in calls if c[1] == self.app.store.path]), 2)
 
     def test_failed_save_is_shown(self):
         with mock.patch.object(self.app.store, "save", side_effect=OSError):
@@ -1942,8 +1944,7 @@ class Version112Tests(unittest.TestCase):
         self.app.store.set_month_limit(100, 1)
         self.app.store.add("a.exe", 1, 1)
         self.app.show_budget()
-        with mock.patch.object(plus.simpledialog, "askinteger",
-                               return_value=50):
+        with mock.patch("handy.simpledialog.askstring", return_value="50"):
             self.app.buy_package()
         self.assertIn("пакет 50", self.app.budget_label.cget("text"))
         self.app.toggle_theme()
@@ -2101,6 +2102,172 @@ class Version113Tests(unittest.TestCase):
 
     def test_number_with_no_break_spaces(self):
         self.assertEqual(insight.parse_number("1\xa0234,5"), 1234.5)
+
+
+class Version114BugTests(unittest.TestCase):
+    """Bugs fixed in 1.14.0."""
+
+    setUp = Version19Tests.setUp
+    open = Version19Tests.open
+    destroy = Version19Tests.destroy
+
+    def test_a_new_wait_restarts_the_countdown(self):
+        with mock.patch.object(main.winnet, "shutdown_pc") as off:
+            self.app.after_actions = {}
+            self.app.power = ["off", None]
+            self.app.power_step()
+            self.app.after_actions["b.exe"] = "off"  # one more download
+            self.app.power_step()
+            self.assertIsNone(self.app.power_window)
+            self.app.download_finished("b.exe")
+            self.app.power_step()
+            self.assertGreater(self.app.power[1], time.monotonic() + 50)
+        off.assert_not_called()
+
+    def test_only_one_countdown_window(self):
+        self.app.after_actions = {"a.exe": "sleep"}
+        self.app.download_finished("a.exe")
+        self.app.power_step()
+        first = self.app.power_window
+        self.app.after_actions = {"b.exe": "off"}
+        self.app.download_finished("b.exe")
+        self.app.power_step()
+        self.assertFalse(first.winfo_exists())
+
+    def test_free_channel_leaves_temporary_access_alone(self):
+        self.app.paths["steam.exe"] = [self.program]
+        self.app.store.data["allow"] = {"steam.exe": int(time.time()) + 600}
+        self.assertNotIn("steam.exe", self.app.background_apps())
+
+    def test_scheduled_program_is_listed_in_every_period(self):
+        self.app.store.data["schedules"] = {"night.exe": [0, 60]}
+        self.app.set_view("week")
+        self.assertIn("night.exe", self.app.shown_programs()[1])
+
+
+class SlowNetworkTests(unittest.TestCase):
+    def test_first_byte_after_the_warm_up_is_still_measured(self):
+        def late(url, stop, add):
+            stop.wait(0.6)
+            while not stop.is_set():
+                add(64 * 1024)
+                stop.wait(0.05)
+
+        with mock.patch.object(speed, "_download", late):
+            rate, received = speed._run("x", 2, 2, 0.2, 10 ** 9)
+        self.assertIsNotNone(rate)
+        self.assertGreater(received, 256 * 1024)
+
+
+class Version114Tests(unittest.TestCase):
+    """Economy mode, marks, weekdays, sizes, the daily copy and errors."""
+
+    setUp = Version19Tests.setUp
+    open = Version19Tests.open
+    destroy = Version19Tests.destroy
+
+    def firewall(self):
+        return mock.patch.object(main.winnet, "block")
+
+    def test_economy_mode_pauses_background_programs_once(self):
+        store = self.app.store
+        self.app.paths["steam.exe"] = [self.program]
+        store.data["saver"] = True
+        store.set_total_limit(1)
+        with self.firewall() as block:
+            self.app.saver_step()
+            block.assert_not_called()  # the limit is not used up yet
+            store.add("chrome.exe", 0, 2 * 1024 * 1024)
+            self.app.saver_step()
+            self.assertIn("steam.exe", store.data["pause"])
+            self.assertNotIn("chrome.exe", store.data["blocked"])
+            with mock.patch.object(main.winnet, "unblock"):
+                self.app.unblock("steam.exe")  # by hand
+            self.app.saver_step()
+        block.assert_called_once()
+        self.assertNotIn("steam.exe", store.data["blocked"])
+
+    def test_pinned_programs_stay_on_top(self):
+        self.app.store.add("big.exe", 0, 10 ** 9)
+        self.app.store.add("small.exe", 0, 1)
+        self.app.toggle_mark("pinned", "small.exe")
+        self.assertEqual(self.app.tree.get_children()[0], "small.exe")
+        self.assertIn("Закреплена", self.app.tree.set("small.exe", "note"))
+        self.app.toggle_mark("pinned", "small.exe")
+        self.assertEqual(self.app.tree.get_children()[0], "big.exe")
+
+    def test_watched_program_is_announced_after_silence(self):
+        self.app.alert = mock.Mock()
+        self.app.toggle_mark("watched_apps", "a.exe")
+        self.app.flows = {"a.exe": (1, 1)}
+        for moment in (0, 1, 500, 1200):
+            self.app.online_step(moment)
+        self.assertEqual(self.app.alert.call_count, 2)
+
+    def test_ending_a_program(self):
+        with mock.patch.object(main.messagebox, "askyesno",
+                               return_value=True), \
+                mock.patch.object(main.winnet, "end_program") as end:
+            self.app.end_program("svchost.exe")
+            self.app.end_program("dwm.exe")
+            end.assert_not_called()
+            self.app.end_program("a.exe")
+        end.assert_called_once_with("a.exe")
+
+    def test_sizes(self):
+        for text, expected in (("500", 500), ("0", 0), ("2 ГБ", 2048),
+                               ("1,5g", 1536), ("1 ТБ", 1024 ** 2),
+                               ("300 мб", 300)):
+            self.assertEqual(insight.parse_size(text, 10 ** 9), expected, text)
+        for bad in ("", "гб", "-1", "nan", "inf", "1e99", "5 кг", "0,1"):
+            self.assertIsNone(insight.parse_size(bad, 10 ** 9), bad)
+
+    def test_schedule_with_weekdays(self):
+        self.assertEqual(tools.parse_schedule("23:00-07:00"), ([1380, 420], []))
+        self.assertEqual(tools.parse_schedule("9:00 - 18:00 пн - пт")[1],
+                         [0, 1, 2, 3, 4])
+        self.assertEqual(tools.parse_schedule("9:00-18:00 выходные")[1], [5, 6])
+        self.assertEqual(tools.parse_schedule("9:00-18:00 вс-вт")[1], [0, 1, 6])
+        self.assertIsNone(tools.parse_schedule("9:00-18:00 завтра"))
+        self.assertEqual(tools.days_text([0, 1, 2, 3, 4]), "пн–пт")
+        friday = datetime.datetime(2026, 1, 2, 23, 30)  # a Friday
+        night = [1380, 420]
+        self.assertTrue(tools.schedule_window(night, friday, [4]))
+        saturday = friday + datetime.timedelta(hours=2)  # still Friday's night
+        self.assertTrue(tools.schedule_window(night, saturday, [4]))
+        self.assertIsNone(tools.schedule_window(night, friday, [5]))
+
+    def test_weekdays_survive_a_restart_and_a_backup(self):
+        with self.firewall():
+            self.app.set_schedule("a.exe", [0, 1], [2])
+        saved = core.Store(self.app.store.path)
+        self.assertEqual(saved.data["schedule_days"], {"a.exe": [2]})
+        self.assertIsNone(saved.damaged_copy)
+        settings = tools.read_backup(tools.backup_text(saved.data))
+        self.assertEqual(settings["schedule_days"], {"a.exe": [2]})
+
+    def test_damaged_file_is_restored_from_the_daily_copy(self):
+        store = self.app.store
+        store.add("a.exe", 1, 2)
+        store.data["blocked"]["a.exe"] = [self.program]
+        if os.path.exists(store.path + ".bak"):
+            os.remove(store.path + ".bak")
+        store.save()
+        with open(store.path, "w") as f:
+            f.write("{broken")
+        again = core.Store(store.path)
+        self.assertTrue(again.restored)
+        self.assertIsNotNone(again.damaged_copy)
+        self.assertEqual(again.data["blocked"], {"a.exe": [self.program]})
+
+    def test_errors_are_written_down(self):
+        self.app.alert = mock.Mock()
+        for _ in range(2):
+            self.app.report_error(ValueError, ValueError("boom"), None)
+        path = os.path.join(os.path.dirname(self.app.store.path), "errors.log")
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("boom", f.read())
+        self.app.alert.assert_called_once()
 
 
 if __name__ == "__main__":

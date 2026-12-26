@@ -14,7 +14,6 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 import core
 import insight
 import speed
-import tools
 import update
 import watch
 import winnet
@@ -25,6 +24,7 @@ from dashboard import Dashboard, ctrl_keys
 from etw import TrafficMonitor
 from extras import Extras
 from features import Features
+from handy import Handy
 from more import More
 from plus import Plus
 from polish import Polish
@@ -48,7 +48,7 @@ def duration(seconds):
 
 
 class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
-          Plus, Comfort):
+          Plus, Comfort, Handy):
     def __init__(self, root, data_path=DATA):
         self.root = root
         self.store = core.Store(data_path)
@@ -85,6 +85,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         self.init_dashboard()
         self.init_plus()
         self.init_comfort()
+        self.init_handy()
+        root.report_callback_exception = self.report_error
         self.save_failed = False
 
         self.samples = collections.deque(maxlen=SpeedChart.LONGEST)
@@ -113,7 +115,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         if self.store.damaged_copy:
             messagebox.showwarning(
                 "Файл данных повреждён", "Часть данных прочитать не удалось, "
-                "верные значения сохранены. Копия старого "
+                + ("взята дневная копия. " if self.store.restored
+                   else "верные значения сохранены. ") + "Копия старого "
                 f"файла: {self.store.damaged_copy}\nПроверьте правила TrafficGuard_* "
                 "в брандмауэре Windows.")
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -449,6 +452,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
             self.auto_step(elapsed)
             self.priority_step()
             self.check_total()
+            self.saver_step()
+            self.online_step()
             self.norm_step()
             self.digest_step()
             self.refresh()
@@ -556,10 +561,12 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
             note, tag = "Много отдаёт — проверьте, нужно ли", "warn"
         window = self.store.data.get("schedules", {}).get(name)
         if window and not tag and name not in self.store.data["blocked"]:
-            note = f"Расписание {tools.range_text(window)}"
+            note = f"Расписание {self.schedule_text(name)}"
         rule_first = self.store.data.get("priority")
         if rule_first and rule_first["name"] == name and tag != "blocked":
             note = "★ Приоритет" + (" · " + note if note else "")
+        if self.marked("pinned", name):
+            note = "⇧ Закреплена" + (" · " + note if note else "")
         if name in self.awaited:
             note = "↓ Жду конца загрузки" + (" · " + note if note else "")
         own = self.store.data.get("notes", {}).get(name)
@@ -594,6 +601,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
                 if query in n.lower() or query in notes.get(n, "").lower()}
         ordered = sorted(sorted(rows), key=lambda n: rows[n][1][column],
                          reverse=descending)
+        ordered = self.pinned_first(ordered)
         for item in self.tree.get_children():
             if item not in rows:
                 self.tree.delete(item)
@@ -727,14 +735,13 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
                              state="disabled" if button.instate(["disabled"])
                              else "normal")
         if not self.actions[4].instate(["disabled"]):
+            inner = self.submenu(menu, "Пауза")
             for minutes, title in PAUSES:
-                menu.add_command(
-                    label=f"Пауза на {title}",
+                inner.add_command(
+                    label=f"На {title}",
                     command=lambda m=minutes: self.pause_selected(m))
-            menu.add_command(label="Пауза до конца дня",
-                             command=self.pause_today)
-            menu.add_command(label="Пауза на своё время…",
-                             command=self.pause_custom)
+            inner.add_command(label="До конца дня", command=self.pause_today)
+            inner.add_command(label="Своё время…", command=self.pause_custom)
         menu.add_command(label="Подробнее…", command=self.show_details)
         menu.add_command(
             label="Расписание…", command=self.ask_schedule,
@@ -748,15 +755,17 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
             else "normal")
         if item not in core.PROTECTED:
             mark = self.store.data.get("auto_rules", {}).get(item)
-            for value, label in (("bg", "Авто: считать фоновой"),
-                                 ("keep", "Авто: не трогать"),
-                                 (None, "Авто: по умолчанию")):
-                menu.add_command(
+            inner = self.submenu(menu, "Авто-распределение")
+            for value, label in (("bg", "Считать фоновой"),
+                                 ("keep", "Не трогать"),
+                                 (None, "По умолчанию")):
+                inner.add_command(
                     label=("✓ " if mark == value else "    ") + label,
                     command=lambda v=value: self.mark_auto(item, v))
         menu.add_separator()
         self.add_allow_menu(menu, item)
         self.add_after_menu(menu, item)
+        self.add_handy_menu(menu, item)
         menu.add_command(label="Пометка…",
                          command=lambda: self.edit_note(item))
         menu.add_command(
@@ -765,12 +774,12 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
             command=lambda: self.toggle_hidden(item))
         menu.add_command(label="Проверить файл…", command=self.check_file,
                          state="normal" if self.known_paths(item) else "disabled")
+        inner = self.submenu(menu, "Копировать")
+        inner.add_command(label="Сведения", command=self.copy_details)
+        inner.add_command(label="Пути", command=self.copy_paths,
+                          state="normal" if self.known_paths(item) else "disabled")
         menu.add_command(label="Удалить статистику…",
                          command=lambda: self.forget_statistics(item))
-        menu.add_command(label="Копировать сведения",
-                         command=self.copy_details)
-        menu.add_command(label="Копировать пути", command=self.copy_paths,
-                         state="normal" if self.known_paths(item) else "disabled")
         self.popup(menu, event.x_root, event.y_root)
 
     def new_menu(self):
@@ -839,6 +848,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         return sorted(n for n in core.BACKGROUND
                       if (n not in self.store.data["blocked"] or self.held(n))
                       and not self.is_priority(n)
+                      and not self.allowed(n)  # opened by the user for a while
                       and self.known_paths(n))
 
     def free_channel(self):
@@ -891,10 +901,9 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
 
     def month_limit(self):
         month = self.store.month()
-        mb = simpledialog.askinteger(
+        mb = self.ask_mb(
             "Лимит на месяц", "Объём тарифа, МБ в месяц (0 — без лимита):",
-            minvalue=0, maxvalue=core.MAX_LIMIT_MB, parent=self.root,
-            initialvalue=month["mb"])
+            month["mb"])
         if mb is None:
             return
         day = month["day"] if not mb else simpledialog.askinteger(
@@ -1005,11 +1014,9 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
             self.root.clipboard_append("\n".join(self.known_paths(name)))
 
     def total_limit(self):
-        mb = simpledialog.askinteger(
+        mb = self.ask_mb(
             "Общий лимит", "Предупредить, когда за день будет израсходовано, МБ\n"
-            "(0 — убрать):", minvalue=0,
-            maxvalue=core.MAX_LIMIT_MB, parent=self.root,
-            initialvalue=self.store.data.get("total_limit", 0))
+            "(0 — убрать):", self.store.data.get("total_limit", 0))
         if mb is not None:
             self.store.set_total_limit(mb)
             self.save()
@@ -1154,10 +1161,9 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         name = self.selected()
         if not name:
             return
-        mb = simpledialog.askinteger(
+        mb = self.ask_mb(
             "Дневной лимит", f"Лимит для {name}, МБ в день (0 — убрать):",
-            minvalue=0, maxvalue=core.MAX_LIMIT_MB, parent=self.root,
-            initialvalue=self.store.data["limits"].get(name, {}).get("mb", 0))
+            self.store.data["limits"].get(name, {}).get("mb", 0))
         if mb is None:
             return
         auto = (mb > 0 and name not in core.PROTECTED and name != core.UNKNOWN
@@ -1710,6 +1716,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
             for name in pauses:
                 # The schedule pauses it again after the next start.
                 self.store.data.get("schedule_done", {}).pop(name, None)
+                self.store.data.get("saver_done", {}).pop(name, None)
                 error = self.unblock(name)
                 if error:
                     messagebox.showerror("Не удалось разблокировать", error)

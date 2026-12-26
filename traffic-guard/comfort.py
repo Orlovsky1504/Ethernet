@@ -187,7 +187,11 @@ class Comfort:
             return
         action, deadline = self.power
         if any(a in ("sleep", "off") for a in self.after_actions.values()):
-            return  # another download is still running
+            # Another download is still running: the minute to cancel starts
+            # anew after it, an old deadline would act at once or be dropped.
+            self.power[1] = None
+            self.close_countdown()
+            return
         if deadline is None:
             self.power[1] = time.monotonic() + COUNTDOWN
             self.show_countdown()
@@ -210,6 +214,7 @@ class Comfort:
             self.show_countdown()  # e.g. after a change of the theme
 
     def show_countdown(self):
+        self.close_countdown()
         px, c = self.theme.px, self.theme.c
         window = self.power_window = tk.Toplevel(self.root, background=c["bg"])
         window.title("TrafficGuard")
@@ -230,6 +235,9 @@ class Comfort:
 
     def cancel_power(self):
         self.power = None
+        self.close_countdown()
+
+    def close_countdown(self):
         if self.power_window and self.power_window.winfo_exists():
             self.power_window.destroy()
         self.power_window = None
