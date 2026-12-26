@@ -85,8 +85,25 @@ class EVENT_TRACE_LOGFILEW(C.Structure):
                 ("Context", C.c_void_p)]
 
 
-def parse_event(event_id, data):
-    """Return (pid, sent, received) or None for irrelevant/loopback events."""
+def is_local(addr):
+    """An address of the local network: private, link-local or for many."""
+    if len(addr) == 16:
+        if addr[:12] == bytes(10) + b"\xff\xff":  # IPv4 written as IPv6
+            return is_local(addr[12:])
+        return (addr[0] in (0xfc, 0xfd, 0xff)
+                or (addr[0] == 0xfe and addr[1] & 0xc0 == 0x80))
+    first, second = addr[0], addr[1]
+    return (first == 10 or (first == 172 and 16 <= second <= 31)
+            or (first, second) in ((192, 168), (169, 254))
+            or 224 <= first <= 239 or addr == b"\xff" * 4)
+
+
+def parse_event(event_id, data, skip_lan=False):
+    """Return (pid, sent, received) or None for irrelevant/loopback events.
+
+    skip_lan: also None when both ends are in the local network. Traffic to
+    the internet keeps a public address at one end, also behind a router.
+    """
     v4 = event_id in SEND_V4 or event_id in RECV_V4
     v6 = event_id in SEND_V6 or event_id in RECV_V6
     if not (v4 or v6):
@@ -100,12 +117,17 @@ def parse_event(event_id, data):
         mapped = v6 and addr[:13] == bytes(10) + b"\xff\xff\x7f"  # ::ffff:127.x
         if (v4 and addr[0] == 127) or mapped or (v6 and addr == bytes(15) + b"\x01"):
             return None
+    if skip_lan and all(is_local(data[at:at + addr_len])
+                        for at in (8, 8 + addr_len)):
+        return None
     if event_id in SEND_V4 or event_id in SEND_V6:
         return pid, size, 0
     return pid, 0, size
 
 
 class TrafficMonitor:
+    skip_lan = False  # set by the window
+
     def __init__(self):
         self._lock = threading.Lock()
         self._counts = {}
@@ -128,7 +150,8 @@ class TrafficMonitor:
             record = record_ptr.contents
             data = C.string_at(record.UserData,
                                min(record.UserDataLength, 40))
-            parsed = parse_event(record.EventHeader.EventDescriptor.Id, data)
+            parsed = parse_event(record.EventHeader.EventDescriptor.Id, data,
+                                 self.skip_lan)
             if parsed:
                 pid, sent, received = parsed
                 with self._lock:

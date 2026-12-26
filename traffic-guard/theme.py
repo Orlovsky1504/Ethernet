@@ -26,6 +26,8 @@ class Theme:
         self.c = PALETTES[self.name]
         # Fonts are sized in points and follow Windows scaling; pixels do not.
         self.scale = max(root.winfo_fpixels("1i") / 96, 1.0)
+        # A small screen or a large scaling of Windows: tighter controls.
+        self.dense = root.winfo_screenheight() / self.scale < 700
         families = set(tkfont.families(root))
         self.family = "Segoe UI" if "Segoe UI" in families else "DejaVu Sans"
         self.mono = "Consolas" if "Consolas" in families else "DejaVu Sans Mono"
@@ -51,7 +53,8 @@ class Theme:
             s.configure(name, background=back)
         for name, back, fore, font in (
                 ("TLabel", c["bg"], c["text"], self.font()),
-                ("Title.TLabel", c["bg"], c["text"], self.font(18, True)),
+                ("Title.TLabel", c["bg"], c["text"],
+                 self.font(14 if self.dense else 18, True)),
                 ("Muted.TLabel", c["bg"], c["muted"], self.font()),
                 ("Card.TLabel", c["card"], c["text"], self.font()),
                 ("CardTitle.TLabel", c["card"], c["muted"], self.font(9)),
@@ -68,7 +71,8 @@ class Theme:
                 ("Nav.TButton", c["side"], c["muted"], c["hover"]),
                 ("Active.Nav.TButton", c["card"], c["accent"], c["card"])):
             s.configure(name, background=back, foreground=fore, relief="flat",
-                        padding=(px(11), px(5)), bordercolor=c["line"],
+                        padding=(px(8), px(2)) if self.dense
+                        else (px(11), px(5)), bordercolor=c["line"],
                         lightcolor=back, darkcolor=back)
             s.map(name, background=[("disabled", c["bg"]), ("active", hover)],
                   foreground=[("disabled", c["muted"])],
@@ -99,7 +103,8 @@ class Theme:
         s.configure("TEntry", fieldbackground=c["card"], foreground=c["text"],
                     insertcolor=c["text"], padding=px(4))
         s.configure("Treeview", background=c["card"], foreground=c["text"],
-                    fieldbackground=c["card"], rowheight=px(28),
+                    fieldbackground=c["card"],
+                    rowheight=px(24 if self.dense else 28),
                     borderwidth=0)
         s.map("Treeview", background=[("selected", c["select"])],
               foreground=[("selected", c["text"])])

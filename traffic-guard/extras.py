@@ -401,9 +401,10 @@ class Extras:
         data["notify_new"] = settings.get("notify_new", False)
         for key in ("upload_alert", "speed_bits", "notes", "hidden", "quiet",
                     "daily_digest", "price", "day_norm", "cover_all", "pinned",
-                    "watched_apps", "saver"):
+                    "watched_apps", "saver", "skip_lan", "auto_update"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
+        self.monitor.skip_lan = bool(data.get("skip_lan"))
         self.save()
         return errors
 
@@ -441,6 +442,7 @@ class Extras:
                 ("on_top", "Окно поверх остальных", self.toggle_on_top)):
             mark = "✓ " if self.store.data.get(key) else "    "
             menu.add_command(label=mark + label, command=command)
+        self.add_toolkit_settings(menu)
         menu.add_separator()
         menu.add_command(label="Цена за гигабайт…", command=self.ask_price)
         menu.add_command(label="Очистить историю трафика…",

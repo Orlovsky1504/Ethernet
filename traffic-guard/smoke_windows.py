@@ -275,6 +275,29 @@ with tempfile.TemporaryDirectory() as folder:
         app.toggle_compact()
         root.update()
         check(not errors, f"new tools of the window ({errors})")
+        # A program added from its file, as the dialog of Tk gives the path.
+        other = os.path.join(folder, "tg smoke added.exe")
+        shutil.copy(program, other)
+        added, error = app.add_program(other.replace("\\", "/"))
+        check(added == "tg smoke added.exe" and not error, "program added")
+        check(app.block(added) is None and winnet.is_blocked(
+            app.paths[added][-1]), "it is blocked before it went online")
+        app.show_rules()
+        root.update()
+        check(added in app.rules_tree.get_children(), "list of all rules")
+        check(app.drop_rules(added) is None and not winnet.is_blocked(
+            os.path.normpath(other)), "all its rules are removed")
+        app.rules_window.destroy()
+        app.show_records()
+        app.toggle_lan()
+        app.fit_layout(400)
+        root.update()
+        check(app.monitor.skip_lan and app.summary_line.winfo_manager(),
+              "local network left out, small layout")
+        app.toggle_lan()
+        app.fit_layout(800)
+        root.update()
+        check(not errors, f"tools of 1.15 ({errors})")
         app.store.export_csv(os.path.join(folder, "history.csv"))
         step("CSV export")
     finally:

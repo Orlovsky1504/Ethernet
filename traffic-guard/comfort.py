@@ -245,7 +245,7 @@ class Comfort:
     # ----- the meter ---------------------------------------------------------
     def show_meter(self):
         if self.meter_window and self.meter_window.winfo_exists():
-            self.meter_window.lift()
+            self.raise_window(self.meter_window)
             return
         if not self.meter:
             self.meter = meter.Meter()

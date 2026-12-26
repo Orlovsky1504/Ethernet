@@ -510,4 +510,5 @@ class Notice(tk.Toplevel):
                   font=self.theme.font(11, True)).pack(anchor="w")
         ttk.Label(item, text=text, style="Card.TLabel",
                   wraplength=px(420), justify="left").pack(anchor="w")
+        self.deiconify()  # a minimized warning would stay unseen
         self.lift()

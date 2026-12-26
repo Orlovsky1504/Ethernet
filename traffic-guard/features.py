@@ -10,6 +10,7 @@ import core
 import insight
 import speed
 import tariff
+import toolkit
 import winnet
 
 PINGS = 20
@@ -78,6 +79,10 @@ class Features:
                      | set(self.store.data.get("schedules", {}))
                      | set(self.store.data.get("pinned", {}))
                      | set(self.store.data.get("allow", {})))
+        if self.search.get().strip():
+            # A search also finds programs that only have rules.
+            names = set(names) | {n for n, _ in toolkit.ruled_programs(
+                self.store.data)}
         if self.active_only.get():
             # The chosen row stays, or a button would lose its program.
             chosen = self.tree.selection()

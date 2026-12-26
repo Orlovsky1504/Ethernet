@@ -7,6 +7,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import urllib.parse
 
 import tools
 
@@ -290,6 +291,16 @@ def open_page(url):
     system32 = os.path.normpath(system_exe())
     explorer = os.path.join(os.path.dirname(system32), "explorer.exe")
     subprocess.Popen([explorer, url])
+
+
+def search_web(query):
+    """Search the web, without giving the browser our administrator rights."""
+    system32 = os.path.normpath(system_exe())
+    explorer = os.path.join(os.path.dirname(system32), "explorer.exe")
+    # Percent encoded: nothing in the query can end the quotes. Explorer reads
+    # "=" as a separator of its own arguments unless the address is quoted.
+    url = "https://www.google.com/search?q=" + urllib.parse.quote(query, safe="")
+    subprocess.Popen(f'"{explorer}" "{url}"')
 
 
 FIREWALL_PROFILES = (("DomainProfile", "домен"),

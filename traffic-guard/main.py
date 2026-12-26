@@ -30,6 +30,7 @@ from plus import Plus
 from polish import Polish
 from priority import Priority
 from theme import Theme
+from toolkit import Toolkit
 from widgets import (Card, DaysChart, HoursChart, MiniWindow, Notice,
                      SpeedChart, TopChart)
 
@@ -48,7 +49,7 @@ def duration(seconds):
 
 
 class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
-          Plus, Comfort, Handy):
+          Plus, Comfort, Handy, Toolkit):
     def __init__(self, root, data_path=DATA):
         self.root = root
         self.store = core.Store(data_path)
@@ -86,6 +87,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         self.init_plus()
         self.init_comfort()
         self.init_handy()
+        self.init_toolkit()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -106,6 +108,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         height = min(px(740), root.winfo_screenheight() - px(80))
         self.restore_window(width, height)
         self.apply_on_top()
+        self.bind_layout()
         root.minsize(min(px(980), width), min(px(640), height))
 
         try:
@@ -149,8 +152,14 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         px = self.theme.px
         side = ttk.Frame(self.root, style="Side.TFrame", padding=px(12))
         side.pack(side="left", fill="y")
-        ttk.Label(side, text="TrafficGuard", style="Logo.TLabel").pack(
-            anchor="w", pady=(px(4), px(18)), padx=px(4))
+        dense = self.theme.dense
+        if not dense:
+            ttk.Label(side, text="TrafficGuard", style="Logo.TLabel").pack(
+                anchor="w", pady=(px(4), px(18)), padx=px(4))
+        # Packed first: a warning must not be the thing that does not fit.
+        self.status = ttk.Label(side, style="Side.TLabel")
+        self.status.pack(side="bottom", anchor="w", padx=px(4),
+                         pady=px(2 if dense else 8))
         self.pages, self.nav = {}, {}
         body = ttk.Frame(self.root, padding=px(18))
         body.pack(side="left", fill="both", expand=True)
@@ -159,21 +168,22 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
                                  ("route", "Подключение", self.build_route)):
             self.nav[key] = ttk.Button(side, text=title, width=15,
                                        command=lambda k=key: self.show_page(k))
-            self.nav[key].pack(fill="x", pady=px(2))
+            self.nav[key].pack(fill="x", pady=px(1 if dense else 2))
             self.pages[key] = ttk.Frame(body)
             make(self.pages[key])
-        ttk.Button(side, style="Nav.TButton", text="☰ Журнал",
-                   command=self.show_journal).pack(fill="x", pady=px(2))
-        ttk.Button(side, style="Nav.TButton", text="◔ Период",
-                   command=self.show_budget).pack(fill="x", pady=px(2))
-        ttk.Button(side, style="Nav.TButton", text="◷ Замер",
-                   command=self.show_meter).pack(fill="x", pady=px(2))
+        for text, command in (("☰ Журнал", self.show_journal),
+                              ("⚑ Правила", self.show_rules),
+                              ("◔ Период", self.show_budget),
+                              ("◷ Замер", self.show_meter)):
+            ttk.Button(side, style="Nav.TButton", text=text,
+                       command=command).pack(fill="x", pady=px(1 if dense else 2))
         ttk.Button(side, style="Nav.TButton", command=self.toggle_theme,
                    text="☀ Светлая тема" if self.theme.name == "dark"
                    else "☾ Тёмная тема").pack(side="bottom", fill="x")
         self.autostart_button = ttk.Button(
             side, style="Nav.TButton", command=self.toggle_autostart)
-        self.autostart_button.pack(side="bottom", fill="x")
+        if not dense:
+            self.autostart_button.pack(side="bottom", fill="x")
         self.update_autostart_button()
         ttk.Button(side, style="Nav.TButton", text="↻ Обновления",
                    command=self.check_update).pack(side="bottom", fill="x")
@@ -185,10 +195,9 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         self.settings_button.pack(side="bottom", fill="x")
         self.notify_button = ttk.Button(
             side, style="Nav.TButton", command=self.toggle_notify)
-        self.notify_button.pack(side="bottom", fill="x")
+        if not dense:
+            self.notify_button.pack(side="bottom", fill="x")
         self.update_notify_button()
-        self.status = ttk.Label(side, style="Side.TLabel")
-        self.status.pack(side="bottom", anchor="w", pady=px(8), padx=px(4))
         if chosen:  # a change of the theme keeps the chosen program
             self.refresh()
             if self.tree.exists(chosen[0]):
@@ -229,10 +238,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
     def build_traffic(self, frame):
         px = self.theme.px
         self.build_traffic_header(frame)
-        compact = self.store.data.get("compact")
-        cards = ttk.Frame(frame)
-        if not compact:
-            cards.pack(fill="x")
+        cards = self.cards_row = ttk.Frame(frame)
         self.cards = {}
         for column, (key, title) in enumerate((
                 ("down", "СКАЧАНО"), ("up", "ОТДАНО"), ("speed", "СЕЙЧАС"),
@@ -255,12 +261,13 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
 
         self.speed_chart = SpeedChart(frame, self.theme, 76)
         self.speed_chart.rate = self.rate
-        if not compact:
-            self.speed_chart.pack(fill="x", pady=px(6))
         self.bind_speed_chart()
+        self.summary_line = ttk.Label(frame, style="Muted.TLabel")
 
-        bar = ttk.Frame(frame)
+        bar = self.search_bar = ttk.Frame(frame)
         bar.pack(fill="x", pady=(0, px(4)))
+        self.layout_shown = None  # new widgets: nothing is placed yet
+        self.fit_layout(10 ** 4 if self.root.winfo_height() <= 1 else None)
         ttk.Label(bar, text="Поиск", style="Muted.TLabel").pack(side="left")
         self.search_entry = ttk.Entry(bar, textvariable=self.search, width=14)
         self.search_entry.pack(side="left", padx=px(8))
@@ -345,17 +352,18 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         ttk.Button(bar, text="Сводка в буфер",
                    command=self.copy_summary).pack(
                        side="right", padx=(0, px(8)))
+        self.period_total = ttk.Label(frame, style="Muted.TLabel")
+        self.period_total.pack(fill="x", pady=(0, px(4)))
+        self.period_total.bind("<Configure>", lambda event:
+                               event.widget.config(wraplength=event.width))
         summary = ttk.Frame(frame)
         summary.pack(fill="x", pady=(0, px(6)))
-        for text, command in (("По дням недели…", self.show_weekdays),
+        for text, command in (("Рекорды…", self.show_records),
+                              ("По дням недели…", self.show_weekdays),
                               ("Категории…", self.show_kinds),
                               ("Календарь…", self.show_calendar)):
             ttk.Button(summary, text=text, command=command).pack(
                 side="right", padx=(self.theme.px(8), 0))
-        self.period_total = ttk.Label(summary, style="Muted.TLabel")
-        self.period_total.pack(side="left", fill="x", expand=True)
-        self.period_total.bind("<Configure>", lambda event:
-                               event.widget.config(wraplength=event.width))
         self.days_chart = DaysChart(frame, self.theme, 160)
         self.days_chart.pack(fill="x", pady=(0, px(8)))
         self.days_chart.on_pick = self.pick_day
@@ -453,6 +461,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
             self.priority_step()
             self.check_total()
             self.saver_step()
+            self.update_step()
             self.online_step()
             self.norm_step()
             self.digest_step()
@@ -627,10 +636,12 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         self.update_auto_bar()
         self.refresh_cards()
         self.fill_budget()
+        self.fill_rules()
 
     def refresh_cards(self):
         sent, received = self.store.totals()
         down, up = self.samples[-1] if self.samples else (0, 0)
+        self.fill_summary_line(down, up)
         blocked = len(self.store.data["blocked"])
         before_sent, before_received = self.store.totals(
             insight.period_dates("yesterday")[0])
@@ -762,6 +773,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
                 inner.add_command(
                     label=("✓ " if mark == value else "    ") + label,
                     command=lambda v=value: self.mark_auto(item, v))
+        self.add_toolkit_menu(menu, item)
         menu.add_separator()
         self.add_allow_menu(menu, item)
         self.add_after_menu(menu, item)

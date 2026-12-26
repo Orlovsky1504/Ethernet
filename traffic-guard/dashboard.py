@@ -131,7 +131,7 @@ class Dashboard:
     # ----- who is connected now ------------------------------------------------
     def show_online(self):
         if self.online_window and self.online_window.winfo_exists():
-            self.online_window.lift()
+            self.raise_window(self.online_window)
             return
         px, c = self.theme.px, self.theme.c
         window, box = self.tool_window("Кто сейчас в сети", 700, 480)

@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.14.0"
+VERSION = "1.15.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
@@ -101,7 +101,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "speed_bits", "upload_alert", "ui", "events", "notes", "hidden",
          "quiet", "daily_digest", "digest_day", "extra", "price", "day_norm",
          "norm_day", "cover_all", "allow", "compact", "on_top", "pinned",
-         "watched_apps", "saver", "saver_done", "schedule_days")
+         "watched_apps", "saver", "saver_done", "schedule_days", "skip_lan",
+         "auto_update", "update_day", "saver_paused")
 
 
 def _count(value, high=2 ** 63):
@@ -254,6 +255,7 @@ def clean_state(loaded):
             ("pinned", lambda _, h: h is True),
             ("watched_apps", lambda _, h: h is True),
             ("saver_done", lambda _, d: _is_date(d)),
+            ("saver_paused", lambda _, t: _count(t)),
             ("schedule_days", lambda _, d: _weekdays(d)),
             ("mtu", lambda _, m: _count(m))):
         if key in loaded:
@@ -278,14 +280,15 @@ def clean_state(loaded):
         data["ui"] = _layout(loaded["ui"])
     for key in ("autostart", "watch", "auto_limit", "notify_new",
                 "speed_bits", "upload_alert", "quiet", "daily_digest", "day_norm",
-                "cover_all", "compact", "on_top", "saver"):
+                "cover_all", "compact", "on_top", "saver", "skip_lan",
+                "auto_update"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
     for key, keep in (("speed_tests", _speed_test), ("outages", _outage),
                       ("upload_tests", _speed_test), ("events", _event)):
         if isinstance(loaded.get(key), list):
             data[key] = [item for item in loaded[key] if keep(item)]
-    for key in ("digest_day", "norm_day"):
+    for key in ("digest_day", "norm_day", "update_day"):
         if _is_date(loaded.get(key)):
             data[key] = loaded[key]
     extra = loaded.get("extra")
@@ -333,6 +336,11 @@ class Store:
             self.damaged_copy = self._free_copy_name()
             os.replace(path, self.damaged_copy)
             self.restored = self._restore_backup()
+            if self.restored:  # at once: the damaged file has been moved away
+                try:
+                    self.save()
+                except OSError:
+                    pass  # tried again with the next save of the program
 
     def _restore_backup(self):
         """Take the data of the daily copy; True if it could be used."""
