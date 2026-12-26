@@ -3734,6 +3734,19 @@ class HomeTests(unittest.TestCase):
         self.assertIn("всё в порядке", verdict({}, [None] * 10, [20] * 10))
 
 
+class AdapterTests(unittest.TestCase):
+    def test_the_routing_table_is_asked_if_the_configuration_fails(self):
+        with mock.patch.object(winnet, "powershell",
+                               return_value='[null]') as run:
+            self.assertEqual(winnet.adapters(), [])
+        script = run.call_args[0][0]
+        self.assertTrue(script.startswith("try{"))
+        self.assertLess(script.index("Get-NetIPConfiguration"),
+                        script.index("}catch{"))
+        self.assertLess(script.index("}catch{"),
+                        script.index("Group-Object InterfaceIndex"))
+
+
 class HomeWindowTests(unittest.TestCase):
     setUp = Version19Tests.setUp
     open = Version19Tests.open
