@@ -37,6 +37,7 @@ HOTKEYS = (
     ("Ctrl+K", "компактный вид"),
     ("Ctrl+L", "все мои правила"),
     ("Ctrl+N", "добавить программу из файла"),
+    ("Ctrl+P", "все функции: поиск по названию"),
     ("F1", "эта справка"),
 )
 
@@ -191,7 +192,8 @@ class Polish:
                                      ("r", "ka", self.show_meter),
                                      ("k", "el", self.toggle_compact),
                                      ("l", "de", self.show_rules),
-                                     ("n", "te", self.ask_program)):
+                                     ("n", "te", self.ask_program),
+                                     ("p", "ze", self.show_palette)):
             for key in dashboard.ctrl_keys(latin, cyrillic):
                 root.bind(key, lambda _, run=run: run())
 

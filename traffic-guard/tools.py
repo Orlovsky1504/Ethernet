@@ -15,7 +15,8 @@ BACKUP_KEYS = ("limits", "total_limit", "month_limit", "auto_rules",
                 "saver", "skip_lan", "auto_update",
                "tariff_mbit", "download_alert", "upload_caps", "quiet_hours",
                "devices", "profiles", "network_profiles", "pay", "sites",
-                "milestone_mb", "weekly", "online_alert")
+                "milestone_mb", "weekly", "online_alert", "unusual_alert",
+                "device_watch")
 
 
 def parse_range(text):

@@ -42,6 +42,7 @@ class More:
         self.rules_window = self.records_window = None
         self.power_window = None
         self.devices_window = self.left_window = None
+        self.palette_window = None
 
     def tool_window(self, title, width, height):
         px, c = self.theme.px, self.theme.c

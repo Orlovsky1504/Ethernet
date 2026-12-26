@@ -225,7 +225,7 @@ class Toolbox:
             self.raise_window(self.devices_window)
             return
         px = self.theme.px
-        self.devices_window, box = self.tool_window("Устройства в сети", 800, 440)
+        self.devices_window, box = self.tool_window("Устройства в сети", 900, 440)
         self.devices_label = ttk.Label(
             box, style="Muted.TLabel", wraplength=px(600), justify="left")
         self.devices_label.pack(fill="x", pady=(0, px(8)))
@@ -243,6 +243,8 @@ class Toolbox:
             side="left", padx=px(8))
         ttk.Button(bar, text="Открыть в браузере",
                    command=self.open_chosen_page).pack(side="left")
+        ttk.Button(bar, text="Пинг", command=self.ping_chosen).pack(
+            side="left", padx=px(8))
         table = self.devices_tree = ttk.Treeview(
             box, show="headings", columns=("ip", "mac", "name", "seen"),
             selectmode="browse")
@@ -262,24 +264,11 @@ class Toolbox:
             return
         self.devices_label.config(text="Опрашиваю адреса вашей сети…")
 
-        def work():
-            found = winnet.adapters()
-            if not found:
-                raise OSError("нет подключения к сети")
-            adapter = min(found, key=lambda a: a["total"])
-            own = adapter["ip"]
-            toolbox.sweep(
-                toolbox.neighbours(own),
-                lambda ip: winnet.ping(own, ip, timeout=500))
-            rows = toolbox.parse_arp(winnet.arp(own),
-                                     own.rsplit(".", 1)[0] + ".")
-            return adapter["gateway"], rows
-
         def failed(text):
             if self.devices_window and self.devices_window.winfo_exists():
                 self.devices_label.config(text=text)
 
-        self.background(work, self.devices_found, failed=failed)
+        self.background(self.scan_network, self.devices_found, failed=failed)
 
     def devices_found(self, outcome):
         self.gateway, rows = outcome

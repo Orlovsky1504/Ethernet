@@ -191,7 +191,10 @@ class Dashboard:
     def digest_step(self):
         """Once a day, at the first start or right after midnight."""
         data = self.store.data
-        if not data.get("daily_digest") or data.get("digest_day") == core.today():
+        # Not marked while quiet: with quiet hours over midnight the digest
+        # would be lost in the journal every single day.
+        if (not data.get("daily_digest") or data.get("digest_day") == core.today()
+                or self.quiet_now()):
             return
         data["digest_day"] = core.today()
         self.save()

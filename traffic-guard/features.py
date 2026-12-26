@@ -162,6 +162,9 @@ class Features:
         if change is not None:
             text += (f"   ·   {change:+d}% к предыдущим {self.history_days} дн. "
                      "(без сегодня)")
+        pace = "" if day else self.pace_line()
+        if pace:
+            text += f"\n{pace}"
         self.period_total.config(text=text)
 
         shown = day or core.today()

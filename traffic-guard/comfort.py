@@ -342,7 +342,9 @@ class Comfort:
         """Without the cards and the graph the table gets the whole height."""
         self.store.data["compact"] = not self.store.data.get("compact")
         self.save()
-        self.build()
+        # Only the layout changes: tool windows and the ping monitor stay.
+        self.layout_shown = None
+        self.fit_layout()
         self.refresh()
 
     def toggle_on_top(self):

@@ -389,6 +389,21 @@ with tempfile.TemporaryDirectory() as folder:
         app.set_view("today")
         check(app.set_payment("15 test") and app.set_sites("example.com")
               and not errors, f"tools of 1.18 ({errors})")
+        # 1.20: the search, the watch for devices on a real network, the pace.
+        app.show_palette()
+        root.update()
+        app.palette_query.set("мини-окно")
+        check(app.palette_list.size() == 1, "search among the functions")
+        app.palette_window.destroy()
+        gateway, rows = app.scan_network()
+        check(rows, f"devices for the watch ({gateway})")
+        app.store.data["device_watch"] = True
+        app.device_watch_done((gateway, rows))
+        app.toggle_unusual()
+        app.unusual_step()
+        app.show_page("history")
+        root.update()
+        check(not errors, f"tools of 1.20 ({errors})")
         app.store.export_csv(os.path.join(folder, "history.csv"))
         step("CSV export")
     finally:

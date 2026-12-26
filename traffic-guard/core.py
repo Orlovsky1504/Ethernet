@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.19.0"
+VERSION = "1.20.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
@@ -108,7 +108,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "quiet_hours", "devices", "focus", "pay", "pay_reminded", "sites",
          "network_profiles", "network_last", "devices_seen",
          "milestone_mb", "milestone_done", "weekly", "weekly_day",
-         "online_alert", "wol", "later")
+         "online_alert", "wol", "later", "unusual_alert", "unusual_done",
+         "device_watch")
 
 
 def _count(value, high=2 ** 63):
@@ -321,6 +322,7 @@ def clean_state(loaded):
             ("pinned", lambda _, h: h is True),
             ("watched_apps", lambda _, h: h is True),
             ("saver_done", lambda _, d: _is_date(d)),
+            ("unusual_done", lambda _, d: _is_date(d)),
             ("saver_paused", lambda _, t: _count(t)),
             ("schedule_days", lambda _, d: _weekdays(d)),
             ("mtu", lambda _, m: _count(m))):
@@ -347,7 +349,8 @@ def clean_state(loaded):
     for key in ("autostart", "watch", "auto_limit", "notify_new",
                 "speed_bits", "upload_alert", "quiet", "daily_digest", "day_norm",
                 "cover_all", "compact", "on_top", "saver", "skip_lan",
-                "auto_update", "download_alert", "weekly", "online_alert"):
+                "auto_update", "download_alert", "weekly", "online_alert",
+                "unusual_alert", "device_watch"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
     for key, keep in (("speed_tests", _speed_test), ("outages", _outage),
