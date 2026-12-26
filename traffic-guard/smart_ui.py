@@ -7,6 +7,7 @@ from tkinter import messagebox, ttk
 
 import core
 import daily
+import helpers
 import smart
 import toolbox
 import winnet
@@ -109,6 +110,7 @@ class Smart:
             return
         daily.note_devices(seen, [mac for _, mac in rows])
         self.save()
+        self.gateway, self.device_rows = gateway, rows
         self.fill_devices()
         if known:
             names = data.get("devices", {})
@@ -261,6 +263,7 @@ class Smart:
         else:
             found += [(f"Фокус на {m} минут", lambda m=m: self.start_focus(m))
                       for m in daily.FOCUS_TIMES]
+        found += self.more_functions()
         found += [(f"Программа: {name}", lambda n=name: self.reveal(n))
                   for name in sorted(self.store.names() | set(self.paths))]
         return found
@@ -296,7 +299,9 @@ class Smart:
 
     def fill_palette(self):
         titles = [title for title, _ in self.palette_all]
-        self.palette_found = smart.search(titles, self.palette_query.get())
+        self.palette_found = helpers.recent_first(
+            titles, smart.search(titles, self.palette_query.get()),
+            self.store.data.get("recent", []))
         self.palette_list.delete(0, "end")
         for index in self.palette_found:
             self.palette_list.insert("end", titles[index])
@@ -316,7 +321,10 @@ class Smart:
         chosen = self.palette_list.curselection()
         if not chosen:
             return
-        action = self.palette_all[self.palette_found[chosen[0]]][1]
+        title, action = self.palette_all[self.palette_found[chosen[0]]]
+        self.store.data["recent"] = helpers.remember(
+            self.store.data.get("recent", []), title)
+        self.save()
         self.palette_window.destroy()
         self.palette_window = None
         self.root.focus_set()

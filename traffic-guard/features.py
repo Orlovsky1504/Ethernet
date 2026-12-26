@@ -89,9 +89,11 @@ class Features:
             if rule:
                 names.add(rule["name"])
         if self.search.get().strip():
-            # A search also finds programs that only have rules.
+            # A search also finds programs that only have rules, and those
+            # seen on other days: "Найти функцию" and "Что выросло" name them.
             names = set(names) | {n for n, _ in toolkit.ruled_programs(
-                self.store.data)}
+                self.store.data)} | set(self.paths) | {
+                n for apps in self.store.data["days"].values() for n in apps}
         if self.active_only.get():
             # The chosen row stays, or a button would lose its program.
             chosen = self.tree.selection()

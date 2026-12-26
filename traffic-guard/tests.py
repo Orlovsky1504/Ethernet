@@ -20,6 +20,7 @@ import insight
 import analysis
 import assist
 import core
+import helpers
 import daily
 import dashboard
 import journal
@@ -3354,6 +3355,155 @@ class Version120Tests(Version115Tests):
         self.assertEqual(clean["unusual_done"], {"a.exe": core.today()})
         saved = tools.read_backup(tools.backup_text(data))
         self.assertTrue(saved["unusual_alert"] and saved["device_watch"])
+
+
+class Version121Tests(unittest.TestCase):
+    """Logic of 1.21 and the bugs fixed in it."""
+
+    def test_port_as_typed(self):
+        for text, port in (("8080", 8080), (" :443 ", 443), ("порт 80", 80),
+                           ("0", None), ("65536", None), ("http", None),
+                           ("", None), (None, None), ("²", None)):
+            self.assertEqual(helpers.parse_port(text), port, text)
+
+    def test_owners_of_a_port(self):
+        rows = [("TCP", "0.0.0.0:80", "0.0.0.0:0", "ПРОСЛУШИВАНИЕ", 7),
+                ("TCP", "10.0.0.2:80", "1.1.1.1:5", "ESTABLISHED", 7),
+                ("UDP", "[::]:80", "*:*", "", 4),
+                ("TCP", "10.0.0.2:8080", "1.1.1.1:80", "ESTABLISHED", 9)]
+        owners = helpers.port_owners(rows, 80, {7: "web.exe", 4: "system"}.get)
+        self.assertEqual(owners, [("system", 4, "UDP", True, 0),
+                                  ("web.exe", 7, "TCP", True, 1)])
+        lines = helpers.port_lines(80, owners)
+        self.assertIn("web.exe (PID 7), TCP: открыт для входящих, "
+                      "соединений: 1", lines[2])
+        self.assertIn("свободен", helpers.port_lines(81, [])[0])
+
+    def test_facts_about_the_connection(self):
+        second = {"index": 2, "name": "Wi-Fi", "ip": "10.0.0.2", "total": 50,
+                  "gateway": "10.0.0.1", "mtu": 1500}
+        first = {**second, "index": 1, "name": "Ethernet", "total": 10}
+        lines = helpers.network_lines([second, first],
+                                      {1: {"card": "NIC", "rx": 10 ** 9}})
+        self.assertEqual(lines[0], "Ethernet (NIC) — основное")
+        self.assertIn("1000 Мбит/с", lines[2])
+        self.assertIn("не найдено", helpers.network_lines([], {})[0])
+
+    def test_longer_pause(self):
+        self.assertEqual(helpers.extended(1000, 15, 500), 1900)
+        self.assertEqual(helpers.extended(100, 15, 500), 1400)  # just ended
+        day = helpers.MAX_PAUSE
+        self.assertEqual(helpers.extended(day, 60, 0), day)
+        self.assertEqual(helpers.extended(day + 90, 60, 0), day + 90)
+
+    def test_speed_tests_as_a_table(self):
+        self.assertEqual(helpers.speed_csv({}), "")
+        text = helpers.speed_csv({"speed_tests": [[2000, 50.0, "=a;b"]],
+                                  "upload_tests": [[1000, 5.0, "C"]]})
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "date;time;direction;mbit;server")
+        self.assertTrue(lines[1].endswith(";upload;5.0;C"))
+        self.assertTrue(lines[2].endswith(";download;50.0;'=a b"))
+
+    def test_slow_speed_is_reported(self):
+        self.assertIsNone(helpers.slow_notice(60, 100))
+        self.assertIsNone(helpers.slow_notice(1, None))
+        self.assertIn("100 Мбит/с", helpers.slow_notice(40, 100))
+
+    def test_recent_functions_come_first(self):
+        recent = helpers.remember(["b", "c"], "✓ c")
+        self.assertEqual(recent, ["c", "b"])
+        self.assertEqual(len(helpers.remember(list("abcdefg"), "z")),
+                         helpers.KEEP_RECENT)
+        self.assertEqual(helpers.recent_first(
+            ["a", "b", "✓ c"], [0, 1, 2], recent), [2, 1, 0])
+
+    def test_new_settings_survive_a_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = core.Store(os.path.join(folder, "s.json"))
+            kept = {"speed_daily": True, "speed_day": "2026-01-02",
+                    "recent": ["Мой IP"], "last_adapter": "Ethernet"}
+            store.data.update(kept)
+            store.save()
+            again = core.Store(store.path)
+            self.assertIsNone(again.damaged_copy)
+            for key, value in kept.items():
+                self.assertEqual(again.data[key], value)
+        self.assertIn("speed_daily", tools.BACKUP_KEYS)
+
+    def test_adapter_name_cannot_leave_its_quotes(self):
+        with mock.patch.object(winnet, "powershell") as powershell:
+            winnet.restart_adapter("a';calc;'*")
+        self.assertIn("-ceq 'a'';calc;''*'", powershell.call_args[0][0])
+
+
+@unittest.skipUnless(os.name == "nt" or os.environ.get("DISPLAY"), "no display")
+class Window121Tests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.program = os.path.join(folder.name, "old.exe")
+        open(self.program, "w").close()
+        self.root = tk.Tk()
+        with mock.patch.object(main.TrafficMonitor, "start"):
+            self.app = main.App(self.root, os.path.join(folder.name, "s.json"))
+        self.addCleanup(self.root.destroy)
+        self.addCleanup(self.app.stop_tick)
+        self.app.paths["old.exe"] = [self.program]
+        self.app.background = lambda work, done, failed=None: done(work())
+
+    def test_program_of_another_day_can_be_shown(self):
+        self.app.store.add("old.exe", 1, 1, day="2000-01-01")
+        self.app.reveal("old.exe")
+        self.assertEqual(self.app.tree.selection(), ("old.exe",))
+
+    def test_new_device_appears_and_the_choice_stays(self):
+        app = self.app
+        with mock.patch.object(app, "find_devices"):
+            app.show_devices()
+        rows = [("10.0.0.1", "aa"), ("10.0.0.2", "bb")]
+        app.devices_found(("10.0.0.1", rows))
+        app.devices_tree.selection_set("10.0.0.2")
+        app.store.data["device_watch"] = True
+        app.device_watch_done(("10.0.0.1", rows + [("10.0.0.3", "cc")]))
+        self.assertTrue(app.devices_tree.exists("10.0.0.3"))
+        self.assertEqual(app.devices_tree.selection(), ("10.0.0.2",))
+
+    def test_search_lists_every_function_once(self):
+        titles = [helpers.plain_title(t) for t, _ in self.app.functions()]
+        self.assertEqual(len(titles), len(set(titles)))
+        for wanted in ("Автозапуск вместе с Windows", "Кто занял порт",
+                       "Очистить историю трафика", "Замер скорости раз в день"):
+            self.assertIn(wanted, titles)
+
+    def test_longer_pause_is_kept(self):
+        with mock.patch.object(main.winnet, "block"):
+            self.app.start_pause("old.exe", 10)
+        before = self.app.store.data["pause"]["old.exe"]
+        self.app.extend_pause("old.exe", 15)
+        self.assertEqual(self.app.store.data["pause"]["old.exe"], before + 900)
+
+    def test_daily_speed_test_runs_once(self):
+        app = self.app
+        app.store.data.update(speed_daily=True, tariff_mbit=100)
+        app.alert = mock.Mock()
+        result = {"server": "x", "mbit": 10.0, "bytes": 10 ** 6}
+        with mock.patch.object(main.speed, "measure",
+                               return_value=result) as measure:
+            app.speed_daily_step(app.speed_next - 1)  # too early
+            measure.assert_not_called()
+            app.speed_daily_step(app.speed_next + 1)
+            app.speed_daily_step(app.speed_next + 10 ** 6)
+        measure.assert_called_once()
+        self.assertEqual(app.store.data["speed_day"], core.today())
+        app.alert.assert_called_once()
+
+    def test_no_daily_test_with_a_used_up_limit(self):
+        self.app.store.data.update(speed_daily=True, total_limit=1)
+        self.app.store.add("old.exe", 0, 2 * 1024 * 1024)
+        with mock.patch.object(main.speed, "measure") as measure:
+            self.app.speed_daily_step(self.app.speed_next + 1)
+        measure.assert_not_called()
 
 
 if __name__ == "__main__":
