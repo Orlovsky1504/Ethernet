@@ -57,6 +57,7 @@ cards = winnet.links()
 check(found[0]["index"] in cards and cards[found[0]["index"]]["rx"] > 0,
       "link speed of the adapter")
 check(isinstance(wlan.wifi(), dict), "WLAN API (the runner has no Wi-Fi)")
+check(isinstance(wlan.profiles(), list), "saved Wi-Fi networks")
 try:  # outside servers: report, but do not fail the build because of them
     result = speed.measure(seconds=4, warmup=1)
     step(f"speed test {result['mbit']:.0f} Mbit/s, {result['server']}")

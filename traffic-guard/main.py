@@ -29,6 +29,7 @@ from extras import Extras
 from features import Features
 from handy import Handy
 from helpers_ui import Helpers
+from home_ui import Home
 from insights_ui import Insights
 from more import More
 from plus import Plus
@@ -57,7 +58,7 @@ def duration(seconds):
 
 class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
-          Care, Helpers):
+          Home, Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
 
     def __init__(self, root, data_path=DATA):
@@ -104,6 +105,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         self.init_assist()
         self.init_smart()
         self.init_helpers()
+        self.init_home()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -482,6 +484,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             self.check_pauses()
             self.schedule_step()
             self.focus_step()
+            self.home_step(elapsed)
             self.network_step()
             self.payment_step()
             self.milestone_step()
@@ -739,6 +742,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             text += f"\nФокус: ещё {focus} мин"
         elif self.quiet_now():
             text += "\nТихий режим"
+        text += self.home_status()
         if self.budget_status():
             text += "\n" + self.budget_status()
         if self.firewall_off and self.store.data["blocked"]:
@@ -824,6 +828,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
                 inner.add_command(
                     label=("✓ " if mark == value else "    ") + label,
                     command=lambda v=value: self.mark_auto(item, v))
+        self.add_solo_menu(menu, item)
         self.add_toolkit_menu(menu, item)
         self.add_category_menu(menu, item)
         self.add_cap_menu(menu, item)
@@ -952,6 +957,8 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
 
     def lift_pauses(self):
         """End every pause; permanent and limit blocks stay."""
+        # Or the programs that appear later would be paused again.
+        self.store.data.pop("solo", None)
         names = sorted(self.store.data.get("pause", {}))
         if not names:
             messagebox.showinfo("TrafficGuard", "Программ на паузе нет.")
@@ -1106,6 +1113,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             return
         self.priority_skipped.update(self.store.data.get("priority_blocked", {}))
         self.store.data.pop("later", None)  # nothing is to close them again
+        self.store.data.pop("solo", None)
         self.auto_skip(names)
         self.skip_schedule(names)
         for name in list(self.retry_block):  # or it would be blocked again
@@ -1437,6 +1445,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         button(row, "Какой тариф нужен?", self.show_plan)
         row = group("Диагностика")
         button(row, "Проверить всё", self.check_all)
+        button(row, "Почему медленно?", self.why_slow)
         button(row, "Связь с роутером", self.check_link)
         button(row, "Почему нет интернета?", self.diagnose)
         button(row, "Сведения о сети", self.network_info)
@@ -1460,7 +1469,10 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         button(row, "Журнал обрывов", self.show_outages)
         button(row, "Монитор пинга", self.show_ping)
         button(row, "Кто сейчас в сети", self.show_online)
+        button(row, "Надёжность связи", self.show_reliability)
+        button(row, "Новые программы", self.show_newcomers)
         row = group("Дом и сеть")
+        button(row, "Пароли Wi-Fi и QR", self.show_wifi)
         button(row, "Устройства в сети", self.show_devices)
         button(row, "Сервисы доступны?", self.check_services)
         button(row, "Пинг под нагрузкой", self.load_test)
@@ -1870,6 +1882,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
                 self.store.data.get("schedule_done", {}).pop(name, None)
                 self.store.data.get("saver_done", {}).pop(name, None)
                 self.store.data.get("focus", {}).get("paused", {}).pop(name, None)
+                self.store.data.get("solo", {}).get("paused", {}).pop(name, None)
                 error = self.unblock(name)
                 if error:
                     messagebox.showerror("Не удалось разблокировать", error)
