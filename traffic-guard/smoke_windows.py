@@ -290,10 +290,12 @@ with tempfile.TemporaryDirectory() as folder:
         app.rules_window.destroy()
         app.show_records()
         app.toggle_lan()
+        check(app.monitor.skip_lan, "local network left out")
+        # Before update(): a resize event fits the real window again.
         app.fit_layout(400)
+        check(app.summary_line.winfo_manager()
+              and not app.cards_row.winfo_manager(), "small layout")
         root.update()
-        check(app.monitor.skip_lan and app.summary_line.winfo_manager(),
-              "local network left out, small layout")
         app.toggle_lan()
         app.fit_layout(800)
         root.update()
