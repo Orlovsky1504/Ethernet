@@ -78,7 +78,11 @@ class Features:
                      | set(self.store.data["limits"])
                      | set(self.store.data.get("schedules", {}))
                      | set(self.store.data.get("pinned", {}))
-                     | set(self.store.data.get("allow", {})))
+                     | set(self.store.data.get("allow", {}))
+                     | set(self.store.data.get("watched_apps", {})))
+            rule = self.store.data.get("priority")
+            if rule:
+                names.add(rule["name"])
         if self.search.get().strip():
             # A search also finds programs that only have rules.
             names = set(names) | {n for n, _ in toolkit.ruled_programs(

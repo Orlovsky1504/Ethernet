@@ -17,6 +17,7 @@ from unittest import mock
 
 import auto
 import insight
+import analysis
 import core
 import dashboard
 import journal
@@ -2464,6 +2465,170 @@ class Version115Tests(unittest.TestCase):
         with mock.patch.object(window, "deiconify") as shown:
             self.app.show_journal()
         shown.assert_called_once()
+
+
+class Version116Tests(Version115Tests):
+    """Totals by month, growth, tariff, report, categories and the fixes of
+    1.16."""
+
+    # The parent tests run once in their own class.
+    for _name in [n for n in vars(Version115Tests) if n.startswith("test_")]:
+        locals()[_name] = None
+    del _name
+
+    def add_exe(self, name):
+        path = os.path.join(os.path.dirname(self.state), name)
+        open(path, "w").close()
+        self.app.paths[name] = [path]
+        return path
+
+    def firewall(self):
+        rules = set()
+        for name, fake in (("block", rules.add), ("unblock", rules.discard),
+                           ("is_blocked", lambda p: p in rules),
+                           ("set_qos", lambda p: None)):
+            patch = mock.patch.object(main.winnet, name, fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+        return rules
+
+    def open_for_a_while(self, name):
+        rules = self.firewall()
+        self.add_exe(name)
+        self.add_exe("game.exe")
+        self.assertIsNone(self.app.block(name))
+        self.assertIsNone(self.app.allow_for(name, 15))
+        return rules
+
+    def test_priority_leaves_a_temporarily_allowed_program_open(self):
+        rules = self.open_for_a_while("qbittorrent.exe")
+        self.app.speed = {"game.exe": 10 ** 6}
+        self.app.set_priority("game.exe", True)
+        self.app.priority_step()
+        self.assertNotIn("qbittorrent.exe", self.app.store.data["blocked"])
+        self.assertEqual(rules, set())
+
+    def test_auto_mode_leaves_a_temporarily_allowed_program_open(self):
+        self.open_for_a_while("qbittorrent.exe")
+        self.assertNotIn("qbittorrent.exe", self.app.auto_managed())
+
+    def test_failure_to_block_again_is_shown(self):
+        self.open_for_a_while("a.exe")
+        with mock.patch.object(main.winnet, "block", side_effect=OSError("no")), \
+                mock.patch("comfort.messagebox.showerror") as error:
+            self.app.block_again("a.exe")
+        error.assert_called_once()
+
+    def test_watched_and_prioritised_programs_stay_listed(self):
+        data = self.app.store.data
+        data["watched_apps"] = {"w.exe": True}
+        data["priority"] = {"name": "p.exe", "hard": False}
+        for period in ("today", "week"):
+            self.app.set_view(period)
+            self.assertLessEqual({"w.exe", "p.exe"},
+                                 set(self.app.tree.get_children()), period)
+
+    def test_months_outlive_the_days(self):
+        store = self.app.store
+        first = datetime.date(2026, 1, 1)
+        for offset in range(100):
+            store.add("a.exe", 1, 2,
+                      (first + datetime.timedelta(days=offset)).isoformat())
+        store.save()
+        self.assertEqual(len(store.data["days"]), core.KEEP_DAYS)
+        self.assertEqual(analysis.months(core.Store(self.state).data)[0],
+                         ("2026-01", 31, 62))
+
+    def test_months_start_from_the_stored_days(self):
+        data = self.app.store.data
+        data.pop("archive", None)
+        data["days"] = {"2026-03-01": {"a.exe": [5, 5]}}
+        self.app.store.add("a.exe", 1, 1, "2026-03-02")
+        self.assertEqual(data["archive"], {"2026-03": [6, 6]})
+
+    def test_removed_statistics_leave_the_months_too(self):
+        data = self.app.store.data
+        self.app.store.add("a.exe", 10, 10, "2026-03-01")
+        self.app.store.add("b.exe", 1, 1, "2026-03-01")
+        overview.forget_program(data, "a.exe")
+        self.assertEqual(analysis.months(data), [("2026-03", 1, 1)])
+        overview.clear_history(data)
+        self.assertEqual(analysis.months(data), [])
+
+    def test_damaged_new_values_are_dropped(self):
+        clean = core.clean_state({
+            "archive": {"2026-01": [1, 2], "2026-13": [1, 2], "x": 1},
+            "tariff_mbit": -5, "download_alert": "yes"})
+        self.assertEqual(clean["archive"], {"2026-01": [1, 2]})
+        self.assertNotIn("tariff_mbit", clean)
+        self.assertNotIn("download_alert", clean)
+
+    def test_growth_compares_two_finished_weeks(self):
+        store = core.Store(self.state + ".other")
+        self.assertIsNone(analysis.growth(store, "2026-03-20"))
+        store.add("a.exe", 100, 0, "2026-03-08")  # the week before
+        store.add("b.exe", 500, 0, "2026-03-08")
+        store.add("a.exe", 900, 0, "2026-03-19")  # the last week
+        store.add("a.exe", 5000, 0, "2026-03-20")  # today is not counted
+        self.assertEqual(analysis.growth(store, "2026-03-20"),
+                         [("a.exe", 100, 900), ("b.exe", 500, 0)])
+        self.assertEqual(analysis.change_text(100, 900), "+800 Б (+800%)")
+        self.assertIn("новое", analysis.change_text(0, 5))
+
+    def test_tariff_and_provider_report(self):
+        self.assertEqual(self.app.tariff_line(50), "")
+        self.assertFalse(self.app.set_tariff("быстро"))
+        self.assertTrue(self.app.set_tariff("100"))
+        self.assertIn("50% тарифа", self.app.tariff_line(50))
+        now = time.time()
+        self.app.store.add_speed_test(now, 40, "x")
+        self.app.store.add_outage(now - 100, now - 10)
+        self.app.store.add_outage(now - 90 * 86400, now - 90 * 86400 + 5)
+        text = analysis.provider_report(self.app.store.data, now=now)
+        for part in ("Обрывов интернета: 1", "1 мин 30 с", "40% тарифа"):
+            self.assertIn(part, text)
+        self.assertTrue(self.app.set_tariff(""))
+        self.assertNotIn("tariff_mbit", self.app.store.data)
+
+    def test_new_windows_open(self):
+        self.app.store.add("a.exe", 10, 10)
+        self.app.set_tariff("100")
+        self.app.store.add_speed_test(time.time(), 40, "x")
+        for show in (self.app.show_months, self.app.show_growth,
+                     self.app.show_speed_graph,
+                     self.app.show_provider_report) * 2:
+            show()
+            self.app.root.update()
+
+    def test_a_category_is_paused_together(self):
+        self.firewall()
+        for name in ("qbittorrent.exe", "utorrent.exe", "onedrive.exe"):
+            self.add_exe(name)
+        with mock.patch.object(main.messagebox, "askyesno", return_value=True):
+            self.app.pause_category(core.TORRENT)
+        self.assertEqual(sorted(self.app.store.data["pause"]),
+                         ["qbittorrent.exe", "utorrent.exe"])
+
+    def test_heavy_download_is_reported_once(self):
+        self.app.flows = {"a.exe": (0, 600 * 1024 ** 2)}
+        self.app.big_download_step(now=0)
+        self.app.toggle_download_alert()
+        self.app.alert.reset_mock()
+        for moment in (1, 2, 3):
+            self.app.big_download_step(now=moment)
+        self.app.alert.assert_called_once()
+
+    def test_server_names_where_they_answer(self):
+        def lookup(host):
+            if host == "2.2.2.2":
+                raise OSError("no name")
+            return "one.example"
+
+        names = overview.server_names(["1.1.1.1", "2.2.2.2"], lookup)
+        self.assertEqual(names, {"1.1.1.1": "one.example"})
+        lines = overview.online_lines(
+            [("a.exe", 2, ["1.1.1.1", "2.2.2.2"], 0)], names)
+        self.assertIn("one.example [1.1.1.1], 2.2.2.2", lines[1])
 
 
 if __name__ == "__main__":

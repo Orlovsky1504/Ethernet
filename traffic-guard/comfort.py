@@ -111,6 +111,12 @@ class Comfort:
             messagebox.showerror("Не всё заблокировано снова",
                                  "\n".join(errors))
 
+    def block_again(self, name):
+        error = self.end_allow(name)
+        self.refresh()
+        if error:
+            messagebox.showerror("Не удалось заблокировать", error)
+
     def allow_selected(self, name, minutes):
         error = self.allow_for(name, minutes)
         self.refresh()
@@ -133,8 +139,8 @@ class Comfort:
                     label=f"На {title}",
                     command=lambda m=minutes: self.allow_selected(name, m))
         elif self.allowed(name):
-            menu.add_command(label="Заблокировать снова сейчас", command=lambda: (
-                self.end_allow(name), self.refresh()))
+            menu.add_command(label="Заблокировать снова сейчас",
+                             command=lambda: self.block_again(name))
             menu.add_command(label="Больше не блокировать",
                              command=lambda: self.keep_open(name))
 

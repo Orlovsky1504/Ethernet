@@ -185,6 +185,7 @@ class TopChart(Chart):
     """data: [(name, bytes)], horizontal bars."""
 
     title = "Самые прожорливые программы"
+    value_text = staticmethod(core.human)
 
     def redraw(self):
         self.delete("all")
@@ -207,7 +208,7 @@ class TopChart(Chart):
             self.create_rectangle(
                 start, y - px(4), start + max((end - start) * total / peak, 2),
                 y + px(4), fill=c["accent"], width=0)
-            self.label(width - px(12), y, core.human(total), anchor="e")
+            self.label(width - px(12), y, self.value_text(total), anchor="e")
 
 
 class HoursChart(Chart):
