@@ -64,7 +64,10 @@ def parse_profile(xml):
         kind, password = "WPA", None if protected or not key else key
     else:  # a company network: a login, not a password
         kind, password = "EAP", None
-    return {"ssid": ssid, "password": password, "security": kind}
+    found = {"ssid": ssid, "password": password, "security": kind}
+    if text("SSIDConfig", "nonBroadcast") == "true":
+        found["hidden"] = True  # a phone has to be told to look for it
+    return found
 
 
 def saved_networks(profiles, current=None):
@@ -92,7 +95,8 @@ def wifi_qr_text(network):
         return value
 
     secret = f"P:{escape(password)};" if kind != "nopass" else ""
-    return f"WIFI:T:{kind};S:{escape(network['ssid'])};{secret};"
+    hidden = "H:true;" if network.get("hidden") else ""
+    return f"WIFI:T:{kind};S:{escape(network['ssid'])};{secret}{hidden};"
 
 
 # ----- one program alone ----------------------------------------------------

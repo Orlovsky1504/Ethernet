@@ -167,6 +167,7 @@ class AutoLimit:
         names -= {n for n, m in marks.items() if m == "keep"}
         names -= core.PROTECTED | self.auto_skipped | {foreground}
         names -= set(data.get("allow", {}))  # opened by the user for a while
+        names -= {(data.get("solo") or {}).get("name")}  # the one left online
         rule = data.get("priority")
         if rule:  # a game may depend on its launcher
             names -= {rule["name"]} | {n for n, kind in core.HINTS.items()

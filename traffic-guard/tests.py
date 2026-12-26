@@ -25,6 +25,7 @@ import core
 import helpers
 import home
 import qr
+import radar
 import daily
 import dashboard
 import journal
@@ -3824,6 +3825,161 @@ class HomeWindowTests(unittest.TestCase):
                                   return_value="/x/bad\udc80.exe"):
             app.find_port(80)
         app.say.call_args[0][0].encode("utf-8")  # no lone surrogate left
+
+
+class RadarTests(unittest.TestCase):
+    def test_channels_of_frequencies(self):
+        for khz, found in ((2412000, ("2,4 ГГц", 1)), (2484000, ("2,4 ГГц", 14)),
+                           (5180000, ("5 ГГц", 36)), (5955000, ("6 ГГц", 1)),
+                           (0, None)):
+            self.assertEqual(radar.channel_of(khz), found, khz)
+
+    def test_the_own_network_is_not_a_neighbour(self):
+        heard = [{"ssid": "Home", "quality": 99, "khz": 2437000},
+                 {"ssid": "A", "quality": 80, "khz": 2412000},
+                 {"ssid": "B", "quality": 40, "khz": 2462000}]
+        text = "\n".join(radar.scan_lines(heard, "Home"))
+        self.assertIn("ваш канал 6 — менять незачем", text)
+        heard[0]["khz"] = 2412000  # on top of the strong neighbour
+        text = "\n".join(radar.scan_lines(heard, "Home"))
+        self.assertIn("свободнее всего канал 6 (ваш 1", text)
+        self.assertIn("не слышно", radar.scan_lines([])[0])
+
+    def test_access_points_of_a_list(self):
+        size = wlan.BssList.first.offset + 2 * C.sizeof(wlan.BssEntry)
+        memory = C.create_string_buffer(size)
+        wlan.u32.from_address(C.addressof(memory) + 4).value = 2
+        for i, (name, khz) in enumerate(((b"one", 2412000), (b"", 5180000))):
+            entry = wlan.BssEntry.from_address(
+                C.addressof(memory) + wlan.BssList.first.offset
+                + i * C.sizeof(wlan.BssEntry))
+            entry.ssid.length, entry.quality = len(name), 70
+            entry.ssid.raw[:len(name)] = name
+            entry.frequency_khz = khz
+        self.assertEqual(wlan.bss_entries(C.addressof(memory)), [
+            {"ssid": "one", "quality": 70, "khz": 2412000},
+            {"ssid": "", "quality": 70, "khz": 5180000}])
+
+    def test_the_limit_that_ends_first(self):
+        speed = radar.average_speed([(1024 ** 2, 0)] * 30)
+        self.assertEqual(speed, 1024 ** 2)
+        self.assertEqual(radar.average_speed([(1, 1)] * 5), 0)
+        self.assertEqual(radar.soonest_end(
+            [("day", 600 * 1024 ** 2), ("month", 60 * 1024 ** 2),
+             ("over", -5)], speed), ("month", 60.0))
+        self.assertIsNone(radar.soonest_end([("day", 10 ** 12)], speed))
+        self.assertIsNone(radar.soonest_end([("day", 5)], 10))
+        self.assertEqual(radar.eta_text(3700), "≈1 ч 1 мин")
+
+    def test_rules_of_programs_that_are_gone(self):
+        data = {"days": {"2026-05-01": {"old.exe": [1, 1]},
+                         "2026-05-20": {"fresh.exe": [1, 1]}},
+                "blocked": {"old.exe": ["C:\\gone\\old.exe"]},
+                "limits": {"fresh.exe": {}, "here.exe": {}, "nopath.exe": {}},
+                "notes": {"old.exe": "x", "usb.exe": "y"},
+                "paths": {"fresh.exe": ["f"], "here.exe": ["here"],
+                          "usb.exe": ["E:\\usb.exe"]}}
+        found = radar.stale_rules(
+            data, "2026-05-20", exists=lambda p: p == "here",
+            present=lambda p: not p.startswith("E:"))
+        self.assertEqual(found, [("old.exe", ["блокировка", "пометка"])])
+
+    def test_hours_of_the_week(self):
+        monday = [0] * 24
+        monday[3] = 3000
+        monday[20] = 1000
+        table, days = radar.week_hours(
+            {"2026-05-04": monday, "2026-05-11": monday, "2026-05-18": monday},
+            "2026-05-18")
+        self.assertEqual((days, table[0][3]), (2, 3000))
+        text = " ".join(radar.week_summary(table))
+        self.assertIn("Пн, 03:00", text)
+        self.assertIn("75%", text)
+        self.assertIn("Пока нет", radar.week_summary([[0] * 24] * 7)[0])
+
+    def test_qr_picture_and_hidden_network(self):
+        xml = ("<WLANProfile><SSIDConfig><SSID><name>x</name></SSID>"
+               "<nonBroadcast>true</nonBroadcast></SSIDConfig><MSM><security>"
+               "<authEncryption><authentication>open</authentication>"
+               "<encryption>none</encryption></authEncryption></security></MSM>"
+               "</WLANProfile>")
+        text = home.wifi_qr_text(home.parse_profile(xml))
+        self.assertEqual(text, "WIFI:T:nopass;S:x;H:true;;")
+        picture = radar.qr_svg(text)
+        self.assertIn("<svg", picture)
+        self.assertEqual(picture.count("M"), sum(map(sum, qr.encode(text))))
+
+
+class RadarWindowTests(unittest.TestCase):
+    setUp = Version19Tests.setUp
+    open = Version19Tests.open
+    destroy = Version19Tests.destroy
+    add = HomeWindowTests.add
+
+    def test_modes_leave_the_only_program_online(self):
+        app = self.app
+        self.add("steam.exe")
+        self.add("onedrive.exe")
+        app.store.add("a.exe", 1, 1)
+        with mock.patch.object(main.winnet, "block"), \
+                mock.patch.object(main.winnet, "unblock"):
+            app.start_solo("steam.exe", 30)
+            app.start_focus(25)
+            self.assertNotIn("steam.exe", app.store.data["blocked"])
+            self.assertNotIn("steam.exe", app.background_apps())
+            self.assertNotIn("steam.exe", app.auto_managed())
+
+    def test_a_program_paused_by_focus_can_be_the_only_one(self):
+        app = self.app
+        self.add("steam.exe")
+        with mock.patch.object(main.winnet, "block"), \
+                mock.patch.object(main.winnet, "unblock"):
+            app.start_focus(25)
+            self.assertTrue(app.can_solo("steam.exe"))
+            app.start_solo("steam.exe", 30)
+            app.focus_step()
+        self.assertNotIn("steam.exe", app.store.data["blocked"])
+
+    def test_focus_that_cannot_lift_tries_again_at_once(self):
+        app = self.app
+        self.add("steam.exe")
+        with mock.patch.object(main.winnet, "block"):
+            app.start_focus(25)
+        with mock.patch.object(main.winnet, "unblock", side_effect=OSError("x")):
+            app.end_focus()
+        with mock.patch.object(main.winnet, "unblock"):
+            app.check_pauses()
+        self.assertEqual(app.store.data["blocked"], {})
+
+    def test_rules_stay_while_the_firewall_rule_stays(self):
+        app = self.app
+        app.store.data["blocked"]["gone.exe"] = ["/no/gone.exe"]
+        app.paths["gone.exe"] = ["/no/gone.exe"]
+        app.set_note("gone.exe", "x")
+        with mock.patch.object(main.winnet, "unblock", side_effect=OSError("x")):
+            self.assertTrue(app.forget_rules(["gone.exe"]))
+        self.assertIn("gone.exe", app.store.data["notes"])
+        with mock.patch.object(main.winnet, "unblock"):
+            self.assertEqual(app.forget_rules(["gone.exe"]), [])
+        for key in ("blocked", "notes", "paths"):
+            self.assertNotIn("gone.exe", app.store.data[key])
+
+    def test_new_windows_and_the_time_left(self):
+        app = self.app
+        info = {"ssid": "Home", "quality": 80, "rssi": -50, "channel": 6,
+                "band": "2,4 ГГц"}
+        with mock.patch.object(wlan, "wifi", return_value={"g": info}):
+            app.show_signal()
+            app.signal_step()
+            self.assertIn("80%", app.signal_label.cget("text"))
+            app.stop_signal()
+        app.show_week_hours()
+        app.root.update()
+        app.store.data["total_limit"] = 100
+        app.samples.extend([(1024 ** 2, 0)] * 30)
+        app.home_step(1.0)
+        self.assertIn("Лимит дня", app.home_status())
+        app.toggle_theme()  # the windows are closed with the rest
 
 
 if __name__ == "__main__":

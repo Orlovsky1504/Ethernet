@@ -35,6 +35,7 @@ from more import More
 from plus import Plus
 from polish import Polish
 from priority import Priority
+from radar_ui import Radar
 from smart_ui import Smart
 from theme import Theme
 from toolbox_ui import Toolbox
@@ -58,7 +59,7 @@ def duration(seconds):
 
 class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
-          Home, Care, Helpers):
+          Radar, Home, Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
 
     def __init__(self, root, data_path=DATA):
@@ -106,6 +107,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         self.init_smart()
         self.init_helpers()
         self.init_home()
+        self.init_radar()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -922,6 +924,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         return sorted(n for n in core.BACKGROUND
                       if (n not in self.store.data["blocked"] or self.held(n))
                       and not self.is_priority(n)
+                      and not self.is_solo(n)
                       and not self.allowed(n)  # opened by the user for a while
                       and self.known_paths(n))
 
@@ -958,8 +961,12 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
     def lift_pauses(self):
         """End every pause; permanent and limit blocks stay."""
         # Or the programs that appear later would be paused again.
-        self.store.data.pop("solo", None)
+        ended = self.store.data.pop("solo", None)
         names = sorted(self.store.data.get("pause", {}))
+        if not names and ended:
+            self.log_event("Сеть возвращена остальным программам")
+            self.refresh()
+            return
         if not names:
             messagebox.showinfo("TrafficGuard", "Программ на паузе нет.")
             return
@@ -1479,6 +1486,9 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         button(row, "Свои сайты…", self.ask_sites)
         button(row, "Страница роутера", self.open_router)
         button(row, "Разбудить ПК…", self.ask_wake)
+        button(row, "Соседние сети и каналы", self.scan_wifi)
+        button(row, "Сигнал Wi-Fi", self.show_signal)
+        button(row, "Уборка правил…", self.clean_rules)
 
         self.show_route_group(self.route_group)
 

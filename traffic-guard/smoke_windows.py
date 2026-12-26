@@ -61,6 +61,7 @@ check(found[0]["index"] in cards and cards[found[0]["index"]]["rx"] > 0,
       "link speed of the adapter")
 check(isinstance(wlan.wifi(), dict), "WLAN API (the runner has no Wi-Fi)")
 check(isinstance(wlan.profiles(), list), "saved Wi-Fi networks")
+check(isinstance(wlan.networks(wait=1), list), "scan of the Wi-Fi networks")
 try:  # outside servers: report, but do not fail the build because of them
     result = speed.measure(seconds=4, warmup=1)
     step(f"speed test {result['mbit']:.0f} Mbit/s, {result['server']}")
@@ -138,6 +139,9 @@ with tempfile.TemporaryDirectory() as folder:
         app.log_event("smoke")
         app.show_journal()
         app.show_weekdays()
+        app.show_signal()
+        app.show_week_hours()
+        root.update()
         app.show_ping()
         end = time.monotonic() + 4
         while time.monotonic() < end:
