@@ -356,6 +356,21 @@ with tempfile.TemporaryDirectory() as folder:
               "names of servers")
         app.online_window.destroy()
         check(not errors, f"tools of 1.16 ({errors})")
+        # Focus of 1.18 on the real firewall.
+        game = os.path.join(folder, "steam.exe")
+        shutil.copy(program, game)
+        check(app.add_program(game)[1] is None, "background program added")
+        app.start_focus(25)
+        check(winnet.is_blocked(app.paths["steam.exe"][-1]) and app.quiet_now(),
+              "focus pauses the background")
+        app.stop_focus()
+        check(not winnet.is_blocked(os.path.normpath(game))
+              and not app.quiet_now(), "focus lifts its pauses")
+        check(app.current_network() is None, "no Wi-Fi network on the runner")
+        app.set_view("session")
+        app.set_view("today")
+        check(app.set_payment("15 test") and app.set_sites("example.com")
+              and not errors, f"tools of 1.18 ({errors})")
         app.store.export_csv(os.path.join(folder, "history.csv"))
         step("CSV export")
     finally:

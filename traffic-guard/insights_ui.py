@@ -116,7 +116,7 @@ class Insights:
         value = insight.parse_number(text)
         if value is not None and value <= MAX_TARIFF:
             self.store.data["tariff_mbit"] = value
-        elif (text or "").strip() in ("", "0"):
+        elif insight.is_off(text):
             self.store.data.pop("tariff_mbit", None)
         else:
             return False

@@ -20,6 +20,7 @@ import winnet
 import wlan
 from auto import AutoLimit
 from comfort import Comfort
+from daily_ui import Daily
 from dashboard import Dashboard, ctrl_keys
 from etw import TrafficMonitor
 from extras import Extras
@@ -51,7 +52,7 @@ def duration(seconds):
 
 
 class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
-          Plus, Comfort, Handy, Toolkit, Insights):
+          Plus, Comfort, Handy, Toolkit, Insights, Daily):
     def __init__(self, root, data_path=DATA):
         self.root = root
         self.store = core.Store(data_path)
@@ -92,6 +93,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         self.init_toolkit()
         self.init_insights()
         self.init_toolbox()
+        self.init_daily()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -307,10 +309,10 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         self.build_priority_bar(frame)
         self.build_auto_bar(frame)
         self.actions.append(self.priority_button)
-        self.columns = (("app", "Программа", 130), ("speed", "Сейчас", 100),
+        self.columns = (("app", "Программа", 200), ("speed", "Сейчас", 90),
                         ("down", "Скачано", 80), ("up", "Отдано", 80),
                         ("today", "Всего", 80), ("limit", "Лимит", 75),
-                        ("note", "Примечание", 200))
+                        ("note", "Примечание", 180))
         self.tree = ttk.Treeview(holder, show="headings", height=4,
                                  selectmode="browse",
                                  columns=[c[0] for c in self.columns])
@@ -320,7 +322,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             size = px(width) if stretch else widths.get(key, px(width))
             self.tree.heading(key, command=lambda k=key: self.sort_by(k),
                               anchor="w" if key in ("app", "note") else "e")
-            self.tree.column(key, width=size, minwidth=px(60 if key != "note" else 120),
+            self.tree.column(key, width=size, minwidth=px({"app": 195, "note": 120}.get(key, 60)),
                              stretch=stretch,
                              anchor="w" if key in ("app", "note") else "e")
         self.tree.tag_configure("blocked", foreground=self.theme.c["danger"])
@@ -463,6 +465,9 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             self.check_limits()
             self.check_pauses()
             self.schedule_step()
+            self.focus_step()
+            self.network_step()
+            self.payment_step()
             self.notify_step()
             self.cover_new_paths()
             self.auto_step(elapsed)
@@ -572,7 +577,8 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         elif self.allowed(name):
             until = self.store.data["allow"][name]
             left = max(int(until - time.time() + 59) // 60, 0)
-            note, tag = f"Разрешено ещё {left} мин", "warn"
+            note, tag = (f"Разрешено ещё {left} мин" if left
+                         else "Ждёт повторной блокировки"), "warn"
         elif self.store.limit_reached(name):
             note, tag = "Лимит превышен", "warn"
         elif (not note and today_sent > 50 * 1024 * 1024
@@ -701,7 +707,10 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         alive = self.monitor.alive()
         text = "● Мониторинг идёт" if alive else "⚠ Мониторинг не работает"
         color = "accent" if alive else "danger"
-        if self.quiet_now():
+        focus = self.focus_minutes()
+        if focus:
+            text += f"\nФокус: ещё {focus} мин"
+        elif self.quiet_now():
             text += "\nТихий режим"
         if self.firewall_off and self.store.data["blocked"]:
             text += "\n⚠ Брандмауэр выключен"
@@ -728,7 +737,8 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         blocked = name in self.store.data["blocked"]
         paused = name in self.store.data.get("pause", {})
         held = self.held(name)
-        free = bool(name) and name not in core.PROTECTED
+        free = (bool(name) and name not in core.PROTECTED
+                and name != core.UNKNOWN)
         known = bool(name and self.known_paths(name))
         first = self.is_priority(name)
         enabled = (
@@ -1386,6 +1396,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         button(row, "Устройства в сети", self.show_devices)
         button(row, "Сервисы доступны?", self.check_services)
         button(row, "Пинг под нагрузкой", self.load_test)
+        button(row, "Свои сайты…", self.ask_sites)
 
         bottom = ttk.Frame(frame)
         bottom.pack(side="bottom", fill="x", pady=(px(12), 0))

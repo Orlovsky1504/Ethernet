@@ -95,7 +95,7 @@ class Plus:
         price = insight.parse_number(text)
         if price is not None and price <= core.MAX_PRICE:
             self.store.data["price"] = price
-        elif text.strip().replace(",", ".") in ("", "0"):
+        elif insight.is_off(text):
             self.store.data.pop("price", None)
         else:
             messagebox.showerror("Цена трафика", "Не понял цену. Пример: 12,5")

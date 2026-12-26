@@ -19,6 +19,7 @@ import auto
 import insight
 import analysis
 import core
+import daily
 import dashboard
 import journal
 import more
@@ -2806,6 +2807,138 @@ class Version117Tests(Version115Tests):
         self.app.store.set_month_limit(10_000, 1)
         self.app.show_left()
         self.assertTrue(self.app.left_window.winfo_exists())
+
+
+class Version118Tests(Version115Tests):
+    """Focus, payment reminder, profiles by network, new devices, own sites,
+    traffic since the start and the 1.18 fixes."""
+
+    def background_program(self, app):
+        path = os.path.join(os.path.dirname(self.state), "steam.exe")
+        open(path, "w").close()
+        app.paths["steam.exe"] = [path]
+
+    def test_payment_dates_and_texts(self):
+        self.assertEqual(daily.parse_payment(" 15  600 ₽ "),
+                         {"day": 15, "text": "600 ₽"})
+        for bad in ("", "0", "32", "abc", "15a"):
+            self.assertIsNone(daily.parse_payment(bad), bad)
+        self.assertEqual(str(daily.next_payment(31, "2026-04-10")), "2026-04-30")
+        self.assertEqual(str(daily.next_payment(5, "2026-12-06")), "2027-01-05")
+        rule = {"day": 1, "text": ""}
+        self.assertIn("Через 2 дня (01.03)",
+                      daily.payment_notice(rule, "2026-02-27"))
+        self.assertIn("Сегодня", daily.payment_notice(rule, "2026-03-01"))
+        self.assertIsNone(daily.payment_notice(rule, "2026-03-02"))
+
+    def test_payment_is_said_once_and_not_lost_in_quiet_mode(self):
+        app = self.app
+        self.assertTrue(app.set_payment(str(datetime.date.today().day)))
+        app.store.data["quiet"] = True
+        app.payment_step()
+        app.alert.assert_not_called()
+        app.store.data["quiet"] = False
+        app.payment_step()
+        app.payment_step()
+        app.alert.assert_called_once()
+        self.assertTrue(app.set_payment(""))
+        self.assertNotIn("pay", app.store.data)
+
+    def test_focus_pauses_the_background_and_lifts_its_own_pauses(self):
+        app = self.app
+        self.background_program(app)
+        app.start_focus(25)
+        self.assertIn("steam.exe", app.store.data["blocked"])
+        self.assertTrue(app.quiet_now())
+        app.stop_focus()
+        self.assertNotIn("steam.exe", app.store.data["blocked"])
+        self.assertFalse(app.quiet_now())
+
+    def test_focus_ends_by_itself(self):
+        app = self.app
+        self.background_program(app)
+        app.start_focus(25)
+        app.store.data["focus"]["until"] = 0
+        app.focus_step()
+        self.assertNotIn("focus", app.store.data)
+        self.assertNotIn("steam.exe", app.store.data["blocked"])
+
+    def test_profile_follows_the_network(self):
+        app = self.app
+        app.store.set_total_limit(500)
+        app.save_profile("Мобильный")
+        app.store.set_total_limit(0)
+        app.store.data["network_profiles"] = {"phone": "Мобильный"}
+        with mock.patch.object(app, "current_network", return_value="phone"):
+            app.network_step(now=100)
+            self.assertEqual(app.store.data["total_limit"], 500)
+            # Changed by hand: the same network does not undo it.
+            app.store.set_total_limit(0)
+            app.network_step(now=200)
+        self.assertNotIn("total_limit", app.store.data)
+        app.delete_profile("Мобильный")
+        self.assertEqual(app.store.data["network_profiles"], {})
+
+    def test_new_devices(self):
+        seen = daily.note_devices({}, ["a"], "2026-01-01")
+        daily.note_devices(seen, ["a", "b"], "2026-01-02")
+        self.assertEqual(seen, {"a": "", "b": "2026-01-02"})
+        self.assertEqual(daily.seen_text("2026-01-02", "2026-01-02"),
+                         "сегодня · новое")
+
+    def test_own_sites(self):
+        self.assertEqual(daily.parse_sites("https://A.ru/x, b.com:443 a.ru"),
+                         ["a.ru", "b.com"])
+        self.assertIsNone(daily.parse_sites("просто"))
+        self.assertTrue(self.app.set_sites("example.com"))
+        self.assertIn(("example.com", "example.com"), self.app.services())
+
+    def test_traffic_since_the_start(self):
+        app = self.app
+        app.flows = {"a.exe": (10, 20)}
+        app.session_step(1)
+        app.session_step(1)
+        app.set_view("session")
+        self.assertEqual(app.period_box.get(), "С запуска")
+        self.assertEqual(app.shown_programs()[0], {"a.exe": [20, 40]})
+        app.remember_ui()
+        self.assertEqual(app.store.data["ui"]["period"], "today")
+        app.reset_session()
+        self.assertEqual(app.session_apps, {})
+
+    def test_new_settings_survive_a_restart_and_a_backup(self):
+        app = self.app
+        app.set_payment("5 x")
+        app.set_sites("example.com")
+        app.save_profile("Дом")
+        app.store.data["network_profiles"] = {"home": "Дом"}
+        app.store.data["devices_seen"] = {"aa": ""}
+        app.save()
+        again = core.Store(self.state)
+        self.assertIsNone(again.damaged_copy)
+        for key in ("pay", "sites", "network_profiles", "devices_seen"):
+            self.assertEqual(again.data[key], app.store.data[key], key)
+        saved = tools.read_backup(tools.backup_text(app.store.data))
+        for key in ("pay", "sites", "network_profiles", "profiles"):
+            self.assertIn(key, saved)
+
+    def test_zero_written_differently_switches_off(self):
+        for text in ("", "0", "0,0", " 0.00 "):
+            self.assertTrue(insight.is_off(text), text)
+            self.assertTrue(self.app.set_tariff(text), text)
+        self.assertFalse(insight.is_off("."))
+
+    def test_unknown_traffic_cannot_be_blocked(self):
+        self.app.store.add(core.UNKNOWN, 1, 1)
+        self.app.refresh()
+        self.app.tree.selection_set(core.UNKNOWN)
+        self.app.update_actions()
+        self.assertTrue(self.app.actions[0].instate(["disabled"]))
+
+    def test_expired_allowance_is_not_shown_as_zero_minutes(self):
+        self.app.store.data["allow"] = {"a.exe": 1}
+        self.assertEqual(self.app.row("a.exe")[0]["note"],
+                         "Ждёт повторной блокировки")
 
 
 if __name__ == "__main__":
