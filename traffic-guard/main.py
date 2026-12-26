@@ -24,6 +24,7 @@ from etw import TrafficMonitor
 from extras import Extras
 from features import Features
 from more import More
+from plus import Plus
 from polish import Polish
 from priority import Priority
 from theme import Theme
@@ -44,7 +45,8 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard):
+class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
+          Plus):
     def __init__(self, root, data_path=DATA):
         self.root = root
         self.store = core.Store(data_path)
@@ -79,6 +81,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard):
         self.init_polish()
         self.init_more()
         self.init_dashboard()
+        self.init_plus()
         self.save_failed = False
 
         self.samples = collections.deque(maxlen=SpeedChart.LONGEST)
@@ -153,6 +156,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard):
             make(self.pages[key])
         ttk.Button(side, style="Nav.TButton", text="☰ Журнал",
                    command=self.show_journal).pack(fill="x", pady=px(2))
+        ttk.Button(side, style="Nav.TButton", text="◔ Период",
+                   command=self.show_budget).pack(fill="x", pady=px(2))
         ttk.Button(side, style="Nav.TButton", command=self.toggle_theme,
                    text="☀ Светлая тема" if self.theme.name == "dark"
                    else "☾ Тёмная тема").pack(side="bottom", fill="x")
@@ -428,6 +433,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard):
             self.auto_step(elapsed)
             self.priority_step()
             self.check_total()
+            self.norm_step()
             self.digest_step()
             self.refresh()
             if self.page == "history":
@@ -473,6 +479,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard):
                 *self.store.data.get("auto_held", {}),
                 *self.store.data.get("pause", {}),
                 *self.store.data.get("auto_blocked", {})}
+        if self.store.data.get("cover_all"):
+            held.update(self.store.data["blocked"])
         for name in held:
             if (self.new_paths(name)
                     and time.monotonic() >= self.retry_paths.get(name, 0)):
@@ -590,6 +598,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard):
         self.update_priority_bar()
         self.update_auto_bar()
         self.refresh_cards()
+        self.fill_budget()
 
     def refresh_cards(self):
         sent, received = self.store.totals()
@@ -618,12 +627,13 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard):
         month = self.store.month()
         used = self.store.month_used()
         if month["mb"]:
-            share = 100 * used / (month["mb"] * 1024 * 1024)
+            quota = self.store.month_quota() * 1024 * 1024
+            share = 100 * used / quota
             color = ("danger" if share >= 100 else
                      "warn" if share >= 80 else "text")
             self.cards["month"].show(
                 core.human(used),
-                f"{share:.0f}% из {core.human(month['mb'] * 1024 * 1024)}"
+                f"{share:.0f}% из {core.human(quota)}"
                 + self.forecast_line() + self.allowance_line(),
                 self.theme.c[color])
         else:
@@ -634,7 +644,9 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard):
             self.mini.show(
                 down, up, sent + received, self.top_now(), self.rate,
                 f"Лимит на день: {share_of_day:.0f}%" if mb else "",
-                list(self.samples)[-60:])
+                list(self.samples)[-60:],
+                (f"Осталось на месяц: {core.human(max(quota - used, 0))}"
+                 if month["mb"] else ""))
         self.update_title(down, up)
         self.speed_chart.show(self.samples)
         alive = self.monitor.alive()
@@ -852,6 +864,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard):
             if now >= until and time.monotonic() >= self.retry_pause.get(name, 0):
                 if self.unblock(name):
                     self.retry_pause[name] = time.monotonic() + 60
+                else:
+                    self.log_event(f"Пауза закончилась: {name}")
 
     def month_limit(self):
         month = self.store.month()

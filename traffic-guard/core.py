@@ -8,11 +8,12 @@ import os
 import shutil
 import time
 
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
 MAX_LIMIT_MB = 10 ** 9
+MAX_PRICE = 10 ** 6  # of one gigabyte
 MONTH = "*month*"  # key of the monthly limit in "alerted" and "warned"
 KEEP_DAYS = 62  # a billing month is never longer than what is stored
 KEEP_SPEED_TESTS = 20
@@ -98,7 +99,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "auto_limit", "auto_held", "auto_rules", "do_before", "schedules",
          "schedule_done", "notify_new", "hours", "upload_tests", "ping_host",
          "speed_bits", "upload_alert", "ui", "events", "notes", "hidden",
-         "quiet", "daily_digest", "digest_day")
+         "quiet", "daily_digest", "digest_day", "extra", "price", "day_norm",
+         "norm_day", "cover_all")
 
 
 def _count(value, high=2 ** 63):
@@ -259,15 +261,24 @@ def clean_state(loaded):
     if isinstance(loaded.get("ui"), dict):
         data["ui"] = _layout(loaded["ui"])
     for key in ("autostart", "watch", "auto_limit", "notify_new",
-                "speed_bits", "upload_alert", "quiet", "daily_digest"):
+                "speed_bits", "upload_alert", "quiet", "daily_digest", "day_norm",
+                "cover_all"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
     for key, keep in (("speed_tests", _speed_test), ("outages", _outage),
                       ("upload_tests", _speed_test), ("events", _event)):
         if isinstance(loaded.get(key), list):
             data[key] = [item for item in loaded[key] if keep(item)]
-    if _is_date(loaded.get("digest_day")):
-        data["digest_day"] = loaded["digest_day"]
+    for key in ("digest_day", "norm_day"):
+        if _is_date(loaded.get(key)):
+            data[key] = loaded[key]
+    extra = loaded.get("extra")
+    if (isinstance(extra, dict) and _count(extra.get("mb"), MAX_LIMIT_MB)
+            and extra["mb"] and _is_date(extra.get("start"))):
+        data["extra"] = {"mb": extra["mb"], "start": extra["start"]}
+    price = loaded.get("price")
+    if type(price) in (int, float) and 0 < price <= MAX_PRICE:
+        data["price"] = price
     if loaded.get("theme") in ("dark", "light"):
         data["theme"] = loaded["theme"]
     for key in ("p2p_before", "do_before"):
@@ -423,16 +434,38 @@ class Store:
         self._forget(MONTH)
         self.data["month_limit"] = {"mb": mb, "day": start_day}
 
+    def package(self, day=None):
+        """MB bought on top of the limit for the billing month of the day."""
+        extra = self.data.get("extra")
+        start = period_start(self.month()["day"], day or today())
+        return extra["mb"] if extra and extra["start"] == start else 0
+
+    def month_quota(self, day=None):
+        """MB available this billing month: the limit and the package."""
+        mb = self.month()["mb"]
+        return mb + self.package(day) if mb else 0
+
+    def add_package(self, mb, day=None):
+        """More traffic for this billing month only; 0 removes the package."""
+        start = period_start(self.month()["day"], day or today())
+        total = min(self.package(day) + mb, MAX_LIMIT_MB) if mb > 0 else 0
+        self._forget(MONTH)  # the new volume may be reported again
+        if total:
+            self.data["extra"] = {"mb": total, "start": start}
+        else:
+            self.data.pop("extra", None)
+
     def month_exceeded(self, day=None):
         """The monthly limit in MB if newly crossed this period, else None."""
         day = day or today()
         rule = self.month()
         start = period_start(rule["day"], day)
-        if (not rule["mb"] or self.month_used(day) < rule["mb"] * 1024 * 1024
+        mb = self.month_quota(day)
+        if (not mb or self.month_used(day) < mb * 1024 * 1024
                 or self.data["alerted"].get(MONTH) == start):
             return None
         self.data["alerted"][MONTH] = start
-        return rule["mb"]
+        return mb
 
     def near_limits(self, day=None):
         """[(key, mb)] newly past 80% of a limit but not yet over it.
@@ -445,7 +478,7 @@ class Store:
         checks.append((TOTAL, sum(self.totals(day)),
                        self.data.get("total_limit", 0), day))
         if self.month()["mb"]:
-            checks.append((MONTH, self.month_used(day), self.month()["mb"],
+            checks.append((MONTH, self.month_used(day), self.month_quota(day),
                            period_start(self.month()["day"], day)))
         warned = self.data.setdefault("warned", {})
         result = []
@@ -489,7 +522,7 @@ class Store:
         left = (datetime.date.fromisoformat(following) - now).days - 1
         total = int(used + pace * (left + 1 - share))
         runs_out = None
-        limit = rule["mb"] * 1024 * 1024
+        limit = self.month_quota(day) * 1024 * 1024
         if limit and pace and used < limit <= total:
             wait = math.ceil((limit - used) / pace)
             runs_out = (now + datetime.timedelta(days=wait)).isoformat()

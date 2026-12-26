@@ -54,6 +54,9 @@ class Dashboard:
         self.filter_box.current(
             [key for key, _ in overview.FILTERS].index(self.filter_key))
         self.filter_box.pack(side="right")
+        self.table_button = ttk.Button(parent, text="⤓ Таблица", width=0,
+                                       command=self.table_menu)
+        self.table_button.pack(side="right", padx=(0, self.theme.px(8)))
         self.filter_box.bind("<<ComboboxSelected>>", lambda _: self.set_filter(
             overview.FILTERS[self.filter_box.current()][0]))
 

@@ -143,9 +143,14 @@ def forget_program(data, name):
     """Remove the recorded traffic of one program from every day."""
     for apps in data["days"].values():
         apps.pop(name, None)
+    # The count starts from zero, so the limit must be able to act again.
+    data.get("alerted", {}).pop(name, None)
+    data.get("warned", {}).pop(name, None)
 
 
 def clear_history(data):
     """Remove all recorded traffic; rules and settings stay."""
     data["days"] = {}
-    data.pop("hours", None)
+    for key in ("hours", "warned", "norm_day"):
+        data.pop(key, None)
+    data["alerted"] = {}

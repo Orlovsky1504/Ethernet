@@ -9,6 +9,7 @@ from tkinter import messagebox, simpledialog, ttk
 import core
 import insight
 import speed
+import tariff
 import winnet
 
 PINGS = 20
@@ -44,9 +45,13 @@ class Features:
         line = ttk.Frame(frame)
         line.pack(fill="x", pady=(px(2), px(6)))
         self.build_filter(line)
-        ttk.Label(line, style="Muted.TLabel", text=(
+        hint = ttk.Label(line, style="Muted.TLabel", justify="left", text=(
             "Учёт идёт, пока программа открыта. Содержимое пакетов не "
-            "читается.")).pack(side="left")
+            "читается."))
+        hint.pack(side="left", fill="x", expand=True)
+        # A narrow window wraps the words beside the buttons.
+        hint.bind("<Configure>", lambda event:
+                  event.widget.config(wraplength=event.width))
         self.update_traffic_title()
 
     def update_traffic_title(self):
@@ -123,7 +128,11 @@ class Features:
         self.days_chart.picked = day
         self.days_chart.show(rows)
 
-        text = f"Всего: {core.human(sum(s + r for _, s, r in rows))}"
+        total = sum(s + r for _, s, r in rows)
+        text = f"Всего: {core.human(total)}"
+        price = tariff.cost(total, self.store.data.get("price"))
+        if price:
+            text += f" ≈ {price}"
         found = insight.stats(rows, unfinished=core.today())
         if found:
             average, (date, size) = found
@@ -199,7 +208,8 @@ class Features:
         self.say(f"{size:g} ГБ при {mbit:.1f} Мбит/с: примерно {took}.")
         month = self.store.month()
         if month["mb"]:
-            left = max(month["mb"] * 1024 * 1024 - self.store.month_used(), 0)
+            left = max(self.store.month_quota() * 1024 * 1024
+                       - self.store.month_used(), 0)
             wanted = size * 1024 ** 3
             self.say(
                 f"Остаток месячного лимита {core.human(left)}: "

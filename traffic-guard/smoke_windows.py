@@ -147,6 +147,12 @@ with tempfile.TemporaryDirectory() as folder:
             window.destroy()
         root.update()
         check(not errors, f"calendar, kinds, filter and online ({errors})")
+        app.show_budget()
+        root.update()
+        app.copy_table()
+        check(app.budget_window.winfo_exists() and not errors,
+              f"billing period window and copy of the table ({errors})")
+        app.budget_window.destroy()
         app.show_mini()
         root.update()
         check(app.mini and root.state() == "withdrawn", "mini window")

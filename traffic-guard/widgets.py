@@ -152,14 +152,15 @@ class TopChart(Chart):
         if not self.data:
             self.label(px(12), px(44), "Данных пока нет")
             return
-        peak = max(self.data[0][1], 1)
-        start, end = px(230), width - px(100)
+        # The rows are not always sorted (days of the week).
+        peak = max(max(size for _, size in self.data), 1)
+        start, end = px(270), width - px(100)
         # Only as many rows as fit without printing over each other.
         shown = self.data[:max(int((height - px(34)) // px(18)), 1)]
         row = min((height - px(34)) / len(shown), px(30))
         for i, (name, total) in enumerate(shown):
             y = px(34) + i * row + row / 2
-            short = name if len(name) <= 28 else name[:27] + "…"
+            short = name if len(name) <= 34 else name[:33] + "…"
             self.label(px(12), y, short, color="text")
             self.create_rectangle(
                 start, y - px(4), start + max((end - start) * total / peak, 2),
@@ -231,6 +232,54 @@ class PingChart(Chart):
             if i < len(self.data):
                 self.create_line(x, bottom, x, bottom - px(12),
                                  fill=c["danger"], width=px(2))
+
+
+class BudgetChart(Chart):
+    """data: [(date, bytes since the start of the period or None)]; quota is
+    the limit of the period in bytes, 0 without one."""
+
+    quota = 0
+
+    def show(self, data, quota=0):
+        self.quota = quota
+        super().show(data)
+
+    def redraw(self):
+        self.delete("all")
+        if not self.data:
+            return
+        width, height = self.size()
+        px, c = self.theme.px, self.theme.c
+        top, bottom, left = px(30), height - px(24), px(12)
+        right = width - px(12)
+        seen = [used for _, used in self.data if used is not None]
+        peak = max(seen + [self.quota, 1])
+        step = (right - left) / max(len(self.data), 1)
+
+        def y(used):
+            return bottom - (bottom - top) * used / peak
+
+        for i, used in enumerate(seen):
+            color = ("danger" if self.quota and used > self.quota else "accent")
+            x0 = left + i * step
+            if used:
+                self.create_rectangle(
+                    x0 + 1, y(used), x0 + max(step - 1, 2), bottom,
+                    fill=c[color], width=0)
+        if self.quota:
+            self.create_line(left, y(self.quota), right, y(self.quota),
+                             fill=c["danger"], width=px(2))
+            # Where an even use of the limit would stand on each day.
+            self.create_line(left, bottom, right, y(self.quota),
+                             fill=c["muted"], dash=(4, 4))
+        self.create_line(left, bottom, right, bottom, fill=c["line"])
+        self.label(left, px(14), "Расход нарастающим итогом"
+                   + (" · пунктир — равномерный расход, красная черта — лимит"
+                      if self.quota else ""))
+        for index, anchor, x in ((0, "w", left), (-1, "e", right)):
+            date = self.data[index][0]
+            self.label(x, height - px(12), f"{date[8:]}.{date[5:7]}",
+                       anchor=anchor)
 
 
 class SparkLine(Chart):
@@ -344,7 +393,7 @@ class MiniWindow(tk.Toplevel):
         box = ttk.Frame(self, style="Card.TFrame", padding=px(12))
         box.pack(fill="both", expand=True)
         self.lines = []
-        for color in ("down", "up", "muted", "muted", "muted"):
+        for color in ("down", "up", "muted", "muted", "muted", "muted"):
             label = ttk.Label(box, style="Card.TLabel", width=24,
                               foreground=theme.c[color])
             label.pack(anchor="w")
@@ -358,7 +407,7 @@ class MiniWindow(tk.Toplevel):
 
     def show(self, down, up, total, top=None,
              rate=lambda speed: core.human(speed) + "/с", limit="",
-             samples=()):
+             samples=(), month=""):
         self.graph.show(samples)
         busiest = "Сейчас тихо"
         if top:
@@ -367,7 +416,8 @@ class MiniWindow(tk.Toplevel):
         for label, text in zip(self.lines, (
                 f"↓ {rate(down)}", f"↑ {rate(up)}",
                 f"За сегодня: {core.human(total)}", busiest,
-                limit or "Лимит на день не задан")):
+                limit or "Лимит на день не задан",
+                month or "Лимит на месяц не задан")):
             label.config(text=text)
 
 

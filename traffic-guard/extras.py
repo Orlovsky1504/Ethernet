@@ -10,6 +10,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import core
+import tariff
 import tools
 import watch
 import winnet
@@ -193,6 +194,9 @@ class Extras:
         rule = self.store.data.get("schedules", {}).get(name)
         paths = self.known_paths(name)
         info = "\n".join(paths) or "Путь к программе неизвестен."
+        facts = tariff.program_facts(self.store, name)
+        if facts:
+            info += "\n" + facts
         if rule:
             info += f"\nРасписание: сеть закрыта {tools.range_text(rule)}"
         publisher = self.publisher_line(paths[-1]) if paths else ""
@@ -361,6 +365,9 @@ class Extras:
         month = settings.get("month_limit")
         if month and month != data.get("month_limit"):
             self.store.set_month_limit(month["mb"], month["day"])
+        elif not month and self.store.month()["mb"]:
+            # Replaced like the other limits; the first day of the month stays.
+            self.store.set_month_limit(0, self.store.month()["day"])
         data["auto_rules"] = {
             n: m for n, m in settings.get("auto_rules", {}).items()
             if n not in core.PROTECTED}
@@ -373,7 +380,7 @@ class Extras:
                     errors.append(f"{name}: {error}")
         data["notify_new"] = settings.get("notify_new", False)
         for key in ("upload_alert", "speed_bits", "notes", "hidden", "quiet",
-                    "daily_digest"):
+                    "daily_digest", "price", "day_norm", "cover_all"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
         self.save()
@@ -391,7 +398,11 @@ class Extras:
                  self.toggle_upload_alert),
                 ("quiet", "Тихий режим (только в журнал)", self.toggle_quiet),
                 ("daily_digest", "Итоги вчерашнего дня при запуске",
-                 self.toggle_digest)):
+                 self.toggle_digest),
+                ("day_norm", "Предупреждать о превышении дневной нормы",
+                 self.toggle_day_norm),
+                ("cover_all", "Закрывать новые копии заблокированных",
+                 self.toggle_cover_all)):
             mark = "✓ " if self.store.data.get(key) else "    "
             menu.add_command(label=mark + label, command=command)
         menu.add_separator()
@@ -403,6 +414,7 @@ class Extras:
         menu.add_command(label="Вернуть все скрытые", command=self.unhide_all,
                          state="normal" if hidden else "disabled")
         menu.add_separator()
+        menu.add_command(label="Цена за гигабайт…", command=self.ask_price)
         menu.add_command(label="Очистить историю трафика…",
                          command=self.clear_statistics)
         menu.add_command(label="Горячие клавиши (F1)", command=self.show_help)

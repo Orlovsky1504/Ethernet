@@ -11,6 +11,7 @@ import auto
 import core
 import insight
 import journal
+import tariff
 import winnet
 from widgets import PingChart, TopChart
 
@@ -36,6 +37,7 @@ class More:
         """Before the widgets are rebuilt or destroyed."""
         self.stop_ping()
         self.journal_window = self.week_window = self.ping_window = None
+        self.budget_window = None
 
     def tool_window(self, title, width, height):
         px, c = self.theme.px, self.theme.c
@@ -64,6 +66,13 @@ class More:
         ttk.Label(box, style="Muted.TLabel", text=(
             "Предупреждения, блокировки и обрывы связи, новые сверху.")).pack(
                 anchor="w", pady=(0, px(8)))
+        search = ttk.Frame(box)
+        search.pack(fill="x", pady=(0, px(8)))
+        ttk.Label(search, text="Найти", style="Muted.TLabel").pack(side="left")
+        self.journal_query = tk.StringVar(master=self.root)
+        ttk.Entry(search, textvariable=self.journal_query, width=30).pack(
+            side="left", padx=px(8))
+        self.journal_query.trace_add("write", lambda *_: self.fill_journal())
         bar = ttk.Frame(box)
         bar.pack(side="bottom", fill="x", pady=(px(10), 0))
         ttk.Button(bar, text="Сохранить…", command=self.save_journal).pack(
@@ -81,9 +90,12 @@ class More:
         if not (self.journal_window and self.journal_window.winfo_exists()):
             return
         lines = journal.event_lines(self.store.data.get("events", []))
+        query = self.journal_query.get().strip()
+        lines = tariff.find_lines(lines, query)
         self.journal_text.config(state="normal")
         self.journal_text.delete("1.0", "end")
-        self.journal_text.insert("end", "\n".join(lines) or "Событий пока нет.")
+        self.journal_text.insert("end", "\n".join(lines) or (
+            "Ничего не найдено." if query else "Событий пока нет."))
         self.journal_text.config(state="disabled")
 
     def save_journal(self):
