@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.21.0"
+VERSION = "1.22.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
@@ -89,6 +89,12 @@ def human(n):
         n /= 1024
 
 
+def printable(name):
+    """NTFS allows file names with a lone surrogate, which Tk cannot show: the
+    table would stop updating. Such a character is replaced."""
+    return name.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 def today():
     return datetime.date.today().isoformat()
 
@@ -110,7 +116,7 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "milestone_mb", "milestone_done", "weekly", "weekly_day",
          "online_alert", "wol", "later", "unusual_alert", "unusual_done",
          "device_watch", "speed_daily", "speed_day", "recent",
-         "last_adapter")
+         "last_adapter", "budget")
 
 
 def _count(value, high=2 ** 63):
@@ -287,6 +293,11 @@ def clean_state(loaded):
             and isinstance(focus.get("paused"), dict)):
         data["focus"] = {"until": focus["until"], "paused": {
             n: t for n, t in focus["paused"].items() if _count(t)}}
+    budget = loaded.get("budget")
+    if (isinstance(budget, dict) and _count(budget.get("mb"), MAX_LIMIT_MB)
+            and budget["mb"] and _count(budget.get("used"))):
+        data["budget"] = {"mb": budget["mb"], "used": budget["used"],
+                          "warned": budget.get("warned") is True}
     step = loaded.get("milestone_mb")
     if _count(step, MAX_LIMIT_MB) and step:
         data["milestone_mb"] = step

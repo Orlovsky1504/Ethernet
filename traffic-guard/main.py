@@ -20,6 +20,7 @@ import winnet
 import wlan
 from assist_ui import Assist
 from auto import AutoLimit
+from care_ui import Care
 from comfort import Comfort
 from daily_ui import Daily
 from dashboard import Dashboard, ctrl_keys
@@ -56,7 +57,7 @@ def duration(seconds):
 
 class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
-          Helpers):
+          Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
 
     def __init__(self, root, data_path=DATA):
@@ -245,6 +246,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
 
     def toggle_theme(self):
         self.store.data["theme"] = "light" if self.theme.name == "dark" else "dark"
+        self.remember_ui()  # or the new table gets the widths of long ago
         self.save()
         self.build()
         self.refresh()
@@ -391,6 +393,8 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         self.hours_chart = HoursChart(frame, self.theme, 90)
         self.hours_chart.pack(fill="x", pady=(0, px(8)))
         self.top_chart = TopChart(frame, self.theme, 160)
+        self.top_chart.on_pick = self.reveal
+        self.top_chart.configure(cursor="hand2")
         self.top_chart.pack(fill="both", expand=True)
 
     def set_period(self, days):
@@ -411,7 +415,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             return cached[0]
         path = winnet.process_path(pid)
         if path:
-            name = os.path.basename(path).lower()
+            name = core.printable(os.path.basename(path).lower())
             self.used(name, path)
         elif pid == 4:
             name = "system"
@@ -481,6 +485,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             self.network_step()
             self.payment_step()
             self.milestone_step()
+            self.budget_step()
             self.weekly_step()
             self.later_step()
             self.unusual_step()
@@ -496,12 +501,13 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             self.online_step()
             self.norm_step()
             self.digest_step()
-            self.refresh()
-            if self.page == "history":
-                self.refresh_history()
+            # Before the drawing: a failure there must not stop the saving.
             if now - self.saved > 30:
                 self.remember_ui()
                 self.save()
+            self.refresh()
+            if self.page == "history":
+                self.refresh_history()
         finally:  # one failure must not stop the accounting for good
             self.after_id = self.root.after(1000, self.tick)
 
@@ -733,6 +739,8 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             text += f"\nФокус: ещё {focus} мин"
         elif self.quiet_now():
             text += "\nТихий режим"
+        if self.budget_status():
+            text += "\n" + self.budget_status()
         if self.firewall_off and self.store.data["blocked"]:
             text += "\n⚠ Брандмауэр выключен"
             color = "danger"
@@ -1426,12 +1434,15 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         button(row, "Скорость по тарифу…", self.ask_tariff)
         button(row, "График замеров", self.show_speed_graph)
         button(row, "Отчёт для провайдера", self.show_provider_report)
+        button(row, "Какой тариф нужен?", self.show_plan)
         row = group("Диагностика")
+        button(row, "Проверить всё", self.check_all)
         button(row, "Связь с роутером", self.check_link)
         button(row, "Почему нет интернета?", self.diagnose)
         button(row, "Сведения о сети", self.network_info)
         button(row, "Переподключить адаптер…", self.restart_adapter)
         button(row, "Кто занял порт…", self.ask_port)
+        button(row, "Открытые порты", self.show_open_ports)
         row = group("Серверы и сайты")
         button(row, "Пинг сервера…", self.ping_server)
         button(row, "Проверить порт…", self.check_port)

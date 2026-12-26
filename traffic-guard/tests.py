@@ -16,6 +16,7 @@ import unittest
 from unittest import mock
 
 import auto
+import care
 import insight
 import analysis
 import assist
@@ -3504,6 +3505,134 @@ class Window121Tests(unittest.TestCase):
         with mock.patch.object(main.speed, "measure") as measure:
             self.app.speed_daily_step(self.app.speed_next + 1)
         measure.assert_not_called()
+
+
+class CareTests(unittest.TestCase):
+    """Logic of 1.22 and the bugs fixed in it."""
+
+    def test_budget_warns_once_and_ends(self):
+        budget = care.new_budget(10)
+        self.assertIsNone(care.feed_budget(budget, 7 * 1024 ** 2))
+        self.assertEqual(care.feed_budget(budget, 1024 ** 2), "warn")
+        self.assertIsNone(care.feed_budget(budget, 0))
+        self.assertEqual(care.feed_budget(budget, 2 * 1024 ** 2), "done")
+        self.assertEqual(care.budget_left(budget), 0)
+
+    def test_budget_survives_a_restart_and_bad_values_do_not(self):
+        good = {"mb": 5, "used": 7, "warned": True}
+        self.assertEqual(core.clean_state({"budget": good})["budget"], good)
+        for bad in (None, 5, {"mb": 0, "used": 0}, {"mb": 5}, {"mb": 5, "used": -1}):
+            self.assertNotIn("budget", core.clean_state({"budget": bad}))
+
+    def test_only_ports_open_to_the_network_are_listed(self):
+        rows = [("TCP", "0.0.0.0:3389", "0.0.0.0:0", "LISTENING", 1),
+                ("TCP", "[::]:3389", "[::]:0", "LISTENING", 1),
+                ("TCP", "127.0.0.1:5000", "0.0.0.0:0", "LISTENING", 2),
+                ("TCP", "[::1]:5001", "[::]:0", "LISTENING", 2),
+                ("TCP", "192.168.1.2:50000", "1.1.1.1:443", "ESTABLISHED", 3),
+                ("UDP", "0.0.0.0:53", "*:*", "", 4),
+                ("TCP", "192.168.1.2:80", "0.0.0.0:0", "ABHÖREN", 5)]
+        found = care.open_ports(rows, lambda pid: f"p{pid}.exe")
+        self.assertEqual(found, [(80, "p5.exe"), (3389, "p1.exe")])
+        self.assertIn("3389", care.port_report(found)[1])  # risky ones first
+        self.assertEqual(len(care.port_report([])), 1)
+
+    def test_health_of_a_good_and_a_bad_network(self):
+        good = care.health_lines("Ethernet", [2] * 10, [20] * 10, True, 5,
+                                 [("A", 30)])
+        self.assertEqual(good[-1], "Итог: всё в порядке.")
+        # A router that ignores ping is not a problem.
+        quiet = care.health_lines("Ethernet", [None] * 10, [20] * 10, True, 5,
+                                  [("A", 30)])
+        self.assertEqual(quiet[-1], "Итог: всё в порядке.")
+        bad = care.health_lines("Ethernet", [2] * 10, [None] * 10, False, None,
+                                [("A", None)])
+        self.assertEqual(bad[-1], "Итог: замечаний — 3.")
+        none = care.health_lines(None, [], [], False, None, [])
+        self.assertIn("Нет подключения", none[0])
+
+    def store(self, days, mb_a_day):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store = core.Store(os.path.join(folder.name, "state.json"))
+        for number in range(1, days + 1):
+            store.add("a.exe", 0, mb_a_day * 1024 ** 2,
+                      day=f"2026-05-{number:02d}", hour=20)
+        return store
+
+    def test_plan(self):
+        self.assertIn("пока есть 6", care.plan_lines(
+            self.store(6, 100), "2026-05-20")[0])
+        lines = care.plan_lines(self.store(10, 1024), "2026-05-20")
+        self.assertIn("50 ГБ", lines[1])  # 30 GB a month and a fifth more
+        self.assertIn("безлимит", care.plan_lines(
+            self.store(10, 40 * 1024), "2026-05-20")[1])
+
+    def test_expected_total_of_the_day(self):
+        store = self.store(3, 100)  # everything at 20:00
+        now = datetime.datetime(2026, 5, 4, 10, 30)
+        store.add("a.exe", 0, 5, day="2026-05-04", hour=9)
+        self.assertEqual(care.day_end(store, now), 100 * 1024 ** 2 + 5)
+        self.assertIsNone(care.day_end(self.store(2, 1), now))
+
+    def test_history_of_one_program(self):
+        store = self.store(2, 1)
+        self.assertEqual(care.app_csv(store, "a.exe", "2026-05-03").splitlines(), [
+            "date;received_bytes;sent_bytes",
+            "2026-05-01;1048576;0", "2026-05-02;1048576;0"])
+        self.assertEqual(care.app_csv(store, "b.exe", "2026-05-03"), "")
+
+    def test_a_name_the_window_cannot_show(self):
+        self.assertEqual(core.printable("a\ud800.exe"), "a\ufffd.exe")
+        for name in ("игра.exe", "\U0001F600.exe"):
+            self.assertEqual(core.printable(name), name)
+
+
+class CareWindowTests(unittest.TestCase):
+    setUp = Version19Tests.setUp
+    open = Version19Tests.open
+    destroy = Version19Tests.destroy
+
+    def test_budget_counts_the_traffic_and_ends(self):
+        app = self.app
+        app.set_budget(1)
+        app.flows = {"a.exe": (0, 900 * 1024)}
+        app.budget_step()
+        app.alert.assert_called_once()
+        self.assertIn("Бюджет: ещё", app.budget_status())
+        app.budget_step()
+        self.assertNotIn("budget", app.store.data)
+        self.assertEqual(app.alert.call_count, 2)
+        self.assertEqual(app.budget_status(), "")
+
+    def test_a_click_on_a_bar_opens_the_program(self):
+        app = self.app
+        app.store.add("a.exe", 0, 5 * 1024 ** 2)
+        app.root.geometry("1100x750")
+        app.root.deiconify()
+        app.show_page("history")
+        app.root.update()
+        chart = app.top_chart
+        top, bottom, name = chart.rows[0]
+        chart.on_pick(chart.name_at((top + bottom) / 2))
+        self.assertEqual(app.page, "traffic")
+        self.assertEqual(app.tree.selection(), (name,))
+
+    def test_new_theme_keeps_the_column_widths(self):
+        app = self.app
+        app.tree.column("down", width=170)
+        app.toggle_theme()
+        self.assertEqual(app.tree.column("down", "width"), 170)
+
+    def test_data_is_saved_even_if_the_drawing_fails(self):
+        app = self.app
+        app.saved = float("-inf")
+        with mock.patch.object(app, "refresh", side_effect=ValueError), \
+                mock.patch.object(app, "save") as save:
+            app.root.after_cancel(app.after_id)
+            with self.assertRaises(ValueError):
+                app.tick()
+        save.assert_called()
 
 
 if __name__ == "__main__":

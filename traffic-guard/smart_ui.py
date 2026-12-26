@@ -5,6 +5,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+import care
 import core
 import daily
 import helpers
@@ -61,7 +62,10 @@ class Smart:
         self.save()
 
     def pace_line(self):
-        return smart.pace_text(smart.usual_by_now(self.store))
+        text = smart.pace_text(smart.usual_by_now(self.store))
+        if not text:
+            return ""
+        return f"{text}, к концу дня около {core.human(care.day_end(self.store))}"
 
     # ----- new devices in the network ---------------------------------------
     def scan_network(self):

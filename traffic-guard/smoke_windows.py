@@ -197,6 +197,18 @@ with tempfile.TemporaryDirectory() as folder:
                   for line in app.log_lines),
               f"router report ({app.log_lines})")
 
+        for action, expected in ((app.show_open_ports, "порт"),
+                                 (app.check_all, "Итог:")):
+            app.log_lines.clear()
+            action()
+            end = time.monotonic() + 120
+            while app.busy and time.monotonic() < end:
+                root.update()
+                time.sleep(0.05)
+            check(any(expected in line for line in app.log_lines)
+                  and not any("Ошибка" in line for line in app.log_lines),
+                  f"{action.__name__} ({app.log_lines})")
+
         name = "tg smoke test.exe"
         app.selected = lambda: name
         app.pause_selected(60)

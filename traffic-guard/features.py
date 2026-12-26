@@ -182,7 +182,7 @@ class Features:
                          key=lambda item: (-item[1], item[0]))[:8]
         else:
             self.top_chart.title = ("Самые прожорливые программы "
-                                    "(щёлкните по дню, чтобы открыть его)")
+                                    "(щелчок по дню или программе открывает их)")
             top = self.store.top_apps(self.history_days, 8)
         self.top_chart.show(top)
 
