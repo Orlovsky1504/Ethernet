@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.18.0"
+VERSION = "1.19.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
@@ -106,7 +106,9 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "auto_update", "update_day", "saver_paused", "archive",
          "tariff_mbit", "download_alert", "upload_caps", "profiles",
          "quiet_hours", "devices", "focus", "pay", "pay_reminded", "sites",
-         "network_profiles", "network_last", "devices_seen")
+         "network_profiles", "network_last", "devices_seen",
+         "milestone_mb", "milestone_done", "weekly", "weekly_day",
+         "online_alert", "wol", "later")
 
 
 def _count(value, high=2 ** 63):
@@ -279,6 +281,17 @@ def clean_state(loaded):
             and isinstance(focus.get("paused"), dict)):
         data["focus"] = {"until": focus["until"], "paused": {
             n: t for n, t in focus["paused"].items() if _count(t)}}
+    step = loaded.get("milestone_mb")
+    if _count(step, MAX_LIMIT_MB) and step:
+        data["milestone_mb"] = step
+    done = loaded.get("milestone_done")
+    if (isinstance(done, list) and len(done) == 2 and _is_date(done[0])
+            and _count(done[1])):
+        data["milestone_done"] = done
+    if isinstance(loaded.get("wol"), str):
+        data["wol"] = loaded["wol"][:NOTE_LENGTH]
+    if "later" in loaded:
+        data["later"] = section("later", lambda _, t: _count(t, 2 ** 33))
     if _window(loaded.get("quiet_hours")):
         data["quiet_hours"] = loaded["quiet_hours"]
     if "profiles" in loaded:
@@ -334,14 +347,15 @@ def clean_state(loaded):
     for key in ("autostart", "watch", "auto_limit", "notify_new",
                 "speed_bits", "upload_alert", "quiet", "daily_digest", "day_norm",
                 "cover_all", "compact", "on_top", "saver", "skip_lan",
-                "auto_update", "download_alert"):
+                "auto_update", "download_alert", "weekly", "online_alert"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
     for key, keep in (("speed_tests", _speed_test), ("outages", _outage),
                       ("upload_tests", _speed_test), ("events", _event)):
         if isinstance(loaded.get(key), list):
             data[key] = [item for item in loaded[key] if keep(item)]
-    for key in ("digest_day", "norm_day", "update_day", "pay_reminded"):
+    for key in ("digest_day", "norm_day", "update_day", "pay_reminded",
+                "weekly_day"):
         if _is_date(loaded.get(key)):
             data[key] = loaded[key]
     extra = loaded.get("extra")
@@ -462,7 +476,8 @@ class Store:
                 | set(self.data.get("allow", {}))
                 | set(self.data.get("pinned", {}))
                 | set(self.data.get("watched_apps", {}))
-                | set(self.data.get("upload_caps", {})) | self._priority_name())
+                | set(self.data.get("upload_caps", {}))
+                | set(self.data.get("later", {})) | self._priority_name())
 
     def _priority_name(self):
         rule = self.data.get("priority")
@@ -674,7 +689,8 @@ class Store:
                 | set(self.data.get("hidden", {}))
                 | set(self.data.get("pinned", {}))
                 | set(self.data.get("watched_apps", {}))
-                | set(self.data.get("upload_caps", {})))
+                | set(self.data.get("upload_caps", {}))
+                | set(self.data.get("later", {})))
         for apps in self.data["days"].values():
             used.update(apps)
         paths = self.data.get("paths", {})

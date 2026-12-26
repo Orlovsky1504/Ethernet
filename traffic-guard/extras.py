@@ -366,6 +366,8 @@ class Extras:
     def apply_settings(self, settings):
         """Returns a list of error texts."""
         data, errors = self.store.data, []
+        if "pay" in settings and settings["pay"] != data.get("pay"):
+            data.pop("pay_reminded", None)
         limits = settings.get("limits", {})
         for name in set(data["limits"]) | set(limits):
             new = limits.get(name)
@@ -404,7 +406,8 @@ class Extras:
                     "watched_apps", "saver", "skip_lan", "auto_update",
                     "tariff_mbit", "download_alert", "upload_caps",
                     "quiet_hours", "devices", "profiles", "network_profiles",
-                    "pay", "sites"):
+                    "pay", "sites",
+                    "milestone_mb", "weekly", "online_alert"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
         self.monitor.skip_lan = bool(data.get("skip_lan"))
@@ -418,6 +421,7 @@ class Extras:
                          command=self.import_settings)
         self.add_profile_menu(menu)
         self.add_focus_menu(menu)
+        self.add_assist_menu(menu)
         menu.add_command(
             label=("✓ " if self.store.data.get("pay") else "")
             + "Напомнить об оплате интернета…", command=self.ask_payment)

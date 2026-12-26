@@ -83,7 +83,8 @@ class Features:
                      | set(self.store.data.get("pinned", {}))
                      | set(self.store.data.get("allow", {}))
                      | set(self.store.data.get("watched_apps", {}))
-                     | set(self.store.data.get("upload_caps", {})))
+                     | set(self.store.data.get("upload_caps", {}))
+                     | set(self.store.data.get("later", {})))
             rule = self.store.data.get("priority")
             if rule:
                 names.add(rule["name"])

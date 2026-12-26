@@ -43,6 +43,8 @@ def rules_of(data, name):
     mark = data.get("auto_rules", {}).get(name)
     if mark:
         found.append("авто: фоновая" if mark == "bg" else "авто: не трогать")
+    if name in data.get("later", {}):
+        found.append("отложенная пауза")
     cap = data.get("upload_caps", {}).get(name)
     if cap:
         found.append(f"отдача не выше {cap} КБ/с")
@@ -61,7 +63,8 @@ def ruled_programs(data):
     """[(program, [rules])] of all programs that have any, by name."""
     names = set(data["blocked"]) | set(data["limits"])
     for key in ("allow", "pause", "schedules", "auto_rules", "pinned",
-                "watched_apps", "hidden", "notes", "upload_caps"):
+                "watched_apps", "hidden", "notes", "upload_caps",
+                "later"):
         names.update(data.get(key, {}))
     if data.get("priority"):
         names.add(data["priority"]["name"])
@@ -325,7 +328,8 @@ class Toolkit:
         if name in data.get("upload_caps", {}):
             self.set_cap(name, 0)
         error = self.unblock(name) if name in data["blocked"] else None
-        for key in ("auto_rules", "pinned", "watched_apps", "hidden", "notes"):
+        for key in ("auto_rules", "pinned", "watched_apps", "hidden", "notes",
+                    "later"):
             data.get(key, {}).pop(name, None)
         self.auto_skipped.discard(name)
         self.log_event(f"Сняты все правила: {name}")

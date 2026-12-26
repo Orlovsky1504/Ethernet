@@ -18,6 +18,7 @@ from unittest import mock
 import auto
 import insight
 import analysis
+import assist
 import core
 import daily
 import dashboard
@@ -2939,6 +2940,260 @@ class Version118Tests(Version115Tests):
         self.app.store.data["allow"] = {"a.exe": 1}
         self.assertEqual(self.app.row("a.exe")[0]["note"],
                          "Ждёт повторной блокировки")
+
+
+class Version119Tests(Version115Tests):
+    """Waking a computer, route, check of a site, milestones, the summary of a
+    week, a pause that begins later and the 1.19 fixes."""
+
+    def add_exe(self, app, name="a.exe"):
+        path = os.path.join(os.path.dirname(self.state), name)
+        open(path, "w").close()
+        app.paths[name] = [path]
+        return path
+
+    def firewall(self):
+        return mock.patch.multiple(
+            winnet, block=mock.DEFAULT, unblock=mock.DEFAULT,
+            is_blocked=mock.DEFAULT)
+
+    # ----- fixes -------------------------------------------------------------
+    def test_schedule_applies_again_after_a_limit_block_ends(self):
+        app = self.app
+        self.add_exe(app)
+        data = app.store.data
+        now = datetime.datetime.now()
+        start = (now.hour * 60 + now.minute - 60) % 1440
+        with self.firewall():
+            app.set_schedule("a.exe", [start, (start + 180) % 1440])
+            self.assertIn("a.exe", data["pause"])
+            app.store.set_limit("a.exe", 1, True)
+            app.store.add("a.exe", 2_000_000, 0)
+            app.check_limits()
+            self.assertIn("a.exe", data["auto_blocked"])
+            # Midnight: the block of the limit ends inside the window.
+            data["auto_blocked"]["a.exe"] = "2000-01-01"
+            data["days"] = {}
+            app.check_limits()
+            app.schedule_step()
+        self.assertIn("a.exe", data["blocked"])
+        self.assertIn("a.exe", data["pause"])
+
+    def test_focus_pauses_again_after_pauses_were_lifted_on_exit(self):
+        app = self.app
+        self.add_exe(app, "steam.exe")
+        with self.firewall():
+            app.start_focus(25)
+            with mock.patch.object(main.messagebox, "askyesnocancel",
+                                   return_value=True), \
+                    mock.patch.object(app.root, "destroy"), \
+                    mock.patch.object(winnet, "set_qos"):
+                app.close()
+        self.assertNotIn("steam.exe", app.store.data["focus"]["paused"])
+        self.assertEqual(app.store.data["blocked"], {})
+
+    def test_cleared_history_resets_the_counter_since_the_start(self):
+        app = self.app
+        app.session, app.session_apps = [5, 5], {"a.exe": [5, 5]}
+        with mock.patch.object(dashboard.messagebox, "askyesno",
+                               return_value=True):
+            app.clear_statistics()
+        self.assertEqual((app.session, app.session_apps), ([0, 0], {}))
+
+    def test_sites_from_a_file_are_checked(self):
+        app = self.app
+        app.store.data["sites"] = ["bad name", ""] + [
+            f"s{i}.example.com" for i in range(50)]
+        self.assertEqual(len(app.services()),
+                         len(toolbox.SERVICES) + daily.MAX_SITES)
+
+    # ----- waking a computer ---------------------------------------------------
+    def test_mac_and_name_of_a_device(self):
+        for text in ("AA:BB:CC:DD:EE:F0", "aa-bb-cc-dd-ee-f0", "aabb.ccdd.eef0"):
+            self.assertEqual(assist.parse_mac(text), "aa-bb-cc-dd-ee-f0")
+        for bad in ("", "aa-bb", "01-00-5e-00-00-01", "00-00-00-00-00-00",
+                    "zz-bb-cc-dd-ee-f0"):
+            self.assertIsNone(assist.parse_mac(bad), bad)
+        names = {"aa-bb-cc-dd-ee-f0": "Мой ПК", "aa-bb-cc-dd-ee-f2": "тв",
+                 "aa-bb-cc-dd-ee-f4": "ТВ"}
+        self.assertEqual(assist.find_device(" мой  пк ", names),
+                         "aa-bb-cc-dd-ee-f0")
+        self.assertIsNone(assist.find_device("тв", names))  # two of them
+        packet = assist.magic_packet("aa-bb-cc-dd-ee-f0")
+        self.assertEqual(len(packet), 102)
+        self.assertEqual(packet[6:12], bytes.fromhex("aabbccddeef0"))
+
+    def test_wake_sends_to_the_broadcast_addresses(self):
+        with mock.patch.object(assist.socket, "socket") as made:
+            sock = made.return_value.__enter__.return_value
+            self.assertEqual(
+                assist.wake("aa-bb-cc-dd-ee-f0", ["192.168.5.7"]), 2)
+        self.assertEqual([c.args[1] for c in sock.sendto.call_args_list],
+                         [("255.255.255.255", 9), ("192.168.5.255", 9)])
+
+    def test_page_of_a_home_device_only(self):
+        self.assertEqual(assist.web_address("192.168.0.1"), "http://192.168.0.1")
+        for bad in ("8.8.8.8", "evil.example", "", "192.168.0.1/x"):
+            self.assertIsNone(assist.web_address(bad), bad)
+
+    # ----- route and site ----------------------------------------------------
+    def test_route_ends_at_the_server_or_after_silence(self):
+        hops = {1: ("10.0.0.1", 2.0, False), 2: (None, None, False),
+                3: ("8.8.8.8", 20.0, True)}
+        found, reached = assist.trace(hops.get)
+        self.assertEqual((len(found), reached), (3, True))
+        self.assertIn("не отвечает", assist.trace_lines(found, reached)[1])
+        found, reached = assist.trace(lambda _: (None, None, False))
+        self.assertEqual((len(found), reached), (assist.SILENT_HOPS, False))
+
+    def test_address_of_a_site(self):
+        self.assertEqual(assist.parse_site("github.com"),
+                         ("github.com", 443, True))
+        self.assertEqual(assist.parse_site("http://a.ru/x"), ("a.ru", 80, False))
+        self.assertEqual(assist.parse_site("пример.рф")[0], "xn--e1afmkfd.xn--p1ai")
+        self.assertEqual(assist.parse_site("[::1]:8080"), ("::1", 8080, True))
+        for bad in ("", "a b.ru", "a..ru"):
+            self.assertIsNone(assist.parse_site(bad), bad)
+
+    def test_check_of_a_site_against_a_local_server(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_HEAD(self):
+                self.send_response(503)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_address[1]
+        result = assist.probe_site("127.0.0.1", port, False)
+        self.assertEqual(result["status"], 503)
+        self.assertIn("ошибка на стороне сайта",
+                      "\n".join(assist.site_lines(result)))
+        # The same server does not speak TLS.
+        result = assist.probe_site("127.0.0.1", port, True, timeout=3)
+        self.assertIn("защищённое", result["error"])
+
+    def test_waiting_for_a_server(self):
+        app = self.app
+        app.alert = mock.Mock()
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(5)
+            app.start_waiting("127.0.0.1", listener.getsockname()[1])
+            job = app.jobs.get(timeout=10)
+        job()
+        app.alert.assert_called_once()
+        self.assertIsNone(app.waiting)
+        app.start_waiting("127.0.0.1", 1)
+        stop = app.waiting[0]
+        app.stop_waiting()
+        self.assertTrue(stop.is_set())
+        app.server_answered(stop, 1.0)  # a late answer says nothing
+        app.alert.assert_called_once()
+
+    # ----- milestones and the week ----------------------------------------------
+    def test_milestones_are_reported_once(self):
+        app = self.app
+        app.alert = mock.Mock()
+        app.store.add("a.exe", 0, 15 * 1024 * 1024)
+        app.set_milestone(10)  # what is used already is not news
+        app.milestone_step()
+        app.alert.assert_not_called()
+        app.store.add("a.exe", 0, 20 * 1024 * 1024)
+        app.milestone_step()
+        app.milestone_step()
+        app.alert.assert_called_once()
+        self.assertIn("30.0 МБ", app.alert.call_args.args[1])
+        app.set_milestone(0)
+        self.assertNotIn("milestone_mb", app.store.data)
+        self.assertEqual(assist.milestone(25 << 20, 10, ["2000-01-01", 9], "d"),
+                         (20, ["d", 2]))
+
+    def test_summary_of_the_last_week(self):
+        app = self.app
+        app.store.add("a.exe", 100, 100, day="2026-03-04")   # Wednesday
+        app.store.add("b.exe", 0, 100, day="2026-02-25")     # the week before
+        app.store.add("c.exe", 9, 9, day="2026-03-09")       # this week
+        text = assist.week_summary(app.store, "2026-03-11")
+        self.assertIn("02.03–08.03: 200 Б", text)
+        self.assertIn("+100%", text)
+        self.assertNotIn("c.exe", text)
+        self.assertIsNone(assist.week_summary(app.store, "2026-06-01"))
+        self.assertEqual(assist.monday("2026-03-08"), "2026-03-02")
+
+    def test_weekly_summary_waits_for_the_end_of_quiet(self):
+        app = self.app
+        app.alert = mock.Mock()
+        app.store.data.update(weekly=True, quiet=True)
+        app.weekly_step()
+        self.assertNotIn("weekly_day", app.store.data)
+        app.store.data["quiet"] = False
+        app.weekly_step()
+        self.assertEqual(app.store.data["weekly_day"], assist.monday())
+
+    def test_notice_when_the_connection_returns(self):
+        app = self.app
+        app.alert = mock.Mock()
+        app.record(("up", 100, 160))
+        app.alert.assert_not_called()
+        app.store.data["online_alert"] = True
+        app.record(("up", 200, 260))
+        app.alert.assert_called_once()
+        app.record(("up", 300, 360), False)  # the watch was switched off
+        app.alert.assert_called_once()
+
+    # ----- a pause that begins later ----------------------------------------------
+    def test_pause_that_begins_later(self):
+        app = self.app
+        self.add_exe(app)
+        data = app.store.data
+        with self.firewall():
+            app.pause_later("a.exe", 10)
+            self.assertIn("отложенная пауза",
+                          dict(toolkit.ruled_programs(data))["a.exe"])
+            app.later_step()
+            self.assertNotIn("a.exe", data["blocked"])
+            self.assertTrue(app.later_note("a.exe").startswith("Пауза через"))
+            data["later"]["a.exe"] = int(time.time()) - 1
+            app.later_step()
+            self.assertIn("a.exe", data["pause"])
+            self.assertEqual(data["later"], {})
+
+    def test_overdue_or_cancelled_later_pause_does_nothing(self):
+        app = self.app
+        self.add_exe(app)
+        data = app.store.data
+        with self.firewall():
+            data["later"] = {"a.exe": int(time.time()) - 7200}
+            app.later_step()
+            self.assertEqual((data["blocked"], data["later"]), ({}, {}))
+            app.pause_later("a.exe", 10)
+            app.pause_later("a.exe", None)
+            self.assertEqual(data["later"], {})
+            app.pause_later("a.exe", 10)
+            with mock.patch.object(main.messagebox, "askyesno",
+                                   return_value=True):
+                app.unblock_all()
+            self.assertNotIn("later", data)
+
+    def test_new_settings_survive_a_restart_and_bad_ones_do_not(self):
+        good = {"milestone_mb": 500, "milestone_done": ["2026-01-01", 2],
+                "weekly": True, "weekly_day": "2026-01-05",
+                "online_alert": True, "wol": "ПК", "later": {"a.exe": 5}}
+        clean = core.clean_state(good)
+        self.assertEqual({k: clean[k] for k in good}, good)
+        bad = core.clean_state({
+            "milestone_mb": -1, "milestone_done": [1, 2], "weekly": "yes",
+            "weekly_day": "x", "online_alert": 1, "wol": 5,
+            "later": {"a.exe": "soon"}})
+        self.assertEqual(bad.get("later"), {})
+        for key in good:
+            if key != "later":
+                self.assertNotIn(key, bad)
 
 
 if __name__ == "__main__":

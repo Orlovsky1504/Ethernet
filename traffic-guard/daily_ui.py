@@ -196,7 +196,9 @@ class Daily:
     # ----- own sites --------------------------------------------------------
     def services(self):
         return toolbox.SERVICES + tuple(
-            (host, host) for host in self.store.data.get("sites", []))
+            (host, host) for host in [
+                h for h in self.store.data.get("sites", [])
+                if daily.is_site(h)][:daily.MAX_SITES])
 
     def set_sites(self, text):
         """False if a name is not understood or there are too many."""

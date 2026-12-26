@@ -7,6 +7,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import time
 import urllib.parse
 
 import tools
@@ -103,6 +104,42 @@ def ping(source, target, payload=32, dont_fragment=False, timeout=1000):
             return None
         _, status, rtt = struct.unpack_from("<III", reply.raw)
         return max(rtt, 1) if status == 0 else None
+    finally:
+        ip.IcmpCloseHandle(handle)
+
+
+TTL_EXPIRED = 11013  # IP_TTL_EXPIRED_TRANSIT
+
+
+def trace_hop(source, target, ttl, timeout=1000):
+    """(address or None, ms or None, reached) for one step of the route."""
+    ip = system_dll("iphlpapi")
+    ip.IcmpCreateFile.restype = C.c_void_p
+    ip.IcmpCloseHandle.argtypes = [C.c_void_p]
+    ip.IcmpSendEcho2Ex.argtypes = [
+        C.c_void_p, C.c_void_p, C.c_void_p, C.c_void_p, C.c_uint32,
+        C.c_uint32, C.c_char_p, C.c_uint16, C.c_void_p, C.c_void_p,
+        C.c_uint32, C.c_uint32]
+
+    def address(text):
+        return struct.unpack("<I", socket.inet_aton(text))[0]
+
+    handle = ip.IcmpCreateFile()
+    try:
+        options = IPOptions(ttl, 0, 0, 0, None)
+        reply = C.create_string_buffer(32 + 256)
+        started = time.perf_counter()
+        count = ip.IcmpSendEcho2Ex(
+            handle, None, None, None, address(source), address(target),
+            b"x" * 32, 32, C.byref(options), reply, len(reply), timeout)
+        # Windows gives no round trip time for an expired packet.
+        ms = max((time.perf_counter() - started) * 1000, 1)
+        if not count:
+            return None, None, False
+        sender, status = struct.unpack_from("<4sI", reply.raw)
+        if status not in (0, TTL_EXPIRED):
+            return None, None, False
+        return socket.inet_ntoa(sender), ms, status == 0
     finally:
         ip.IcmpCloseHandle(handle)
 

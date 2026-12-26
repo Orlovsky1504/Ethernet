@@ -18,6 +18,7 @@ import update
 import watch
 import winnet
 import wlan
+from assist_ui import Assist
 from auto import AutoLimit
 from comfort import Comfort
 from daily_ui import Daily
@@ -52,7 +53,9 @@ def duration(seconds):
 
 
 class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
-          Plus, Comfort, Handy, Toolkit, Insights, Daily):
+          Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist):
+    route_group = "Скорость"  # the open tab of the connection page
+
     def __init__(self, root, data_path=DATA):
         self.root = root
         self.store = core.Store(data_path)
@@ -94,6 +97,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         self.init_insights()
         self.init_toolbox()
         self.init_daily()
+        self.init_assist()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -468,6 +472,9 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             self.focus_step()
             self.network_step()
             self.payment_step()
+            self.milestone_step()
+            self.weekly_step()
+            self.later_step()
             self.notify_step()
             self.cover_new_paths()
             self.auto_step(elapsed)
@@ -594,6 +601,9 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             note = "⇧ Закреплена" + (" · " + note if note else "")
         if name in self.awaited:
             note = "↓ Жду конца загрузки" + (" · " + note if note else "")
+        later = self.later_note(name)
+        if later:
+            note = later + (" · " + note if note else "")
         own = self.store.data.get("notes", {}).get(name)
         if own:  # the user's words replace the built-in hint
             state = "" if note == core.HINTS.get(name) else note
@@ -801,6 +811,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         self.add_allow_menu(menu, item)
         self.add_after_menu(menu, item)
         self.add_handy_menu(menu, item)
+        self.add_later_menu(menu, item)
         menu.add_command(label="Пометка…",
                          command=lambda: self.edit_note(item))
         menu.add_command(
@@ -1062,7 +1073,8 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
 
     def unblock_all(self):
         names = sorted(set(self.store.data["blocked"])
-                       | set(self.store.data.get("allow", {})))
+                       | set(self.store.data.get("allow", {}))
+                       | set(self.store.data.get("later", {})))
         if not names:
             messagebox.showinfo("TrafficGuard", "Заблокированных программ нет.")
             return
@@ -1070,6 +1082,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
                 "Разблокировать всё", "Вернуть доступ в сеть?\n\n" + "\n".join(names)):
             return
         self.priority_skipped.update(self.store.data.get("priority_blocked", {}))
+        self.store.data.pop("later", None)  # nothing is to close them again
         self.auto_skip(names)
         self.skip_schedule(names)
         for name in list(self.retry_block):  # or it would be blocked again
@@ -1251,8 +1264,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             # A block left over from yesterday's limit now belongs to today,
             # otherwise the next unblock retry would lift it. The same for a
             # pause: its end must not open a program that is over the limit.
-            paused = (rule["block"]
-                      and self.store.data.get("pause", {}).pop(name, None))
+            paused = rule["block"] and self.limit_takes_pause(name)
             held = rule["block"] and self.drop_held(name)
             if rule["block"] and (name not in blocked or name in auto
                                   or paused or held):
@@ -1272,6 +1284,14 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             self.alert("Лимит превышен", f"{name}: больше {rule['mb']} МБ за сегодня.{suffix}")
         self.retry_failed_blocks()
 
+    def limit_takes_pause(self, name):
+        """A limit block replaces a pause. A window of the schedule that made
+        it is not over: it applies again if the limit block ends inside it,
+        e.g. at midnight."""
+        if self.scheduled_until(name):
+            self.store.data.get("schedule_done", {}).pop(name, None)
+        return self.store.data.get("pause", {}).pop(name, None)
+
     def retry_failed_blocks(self):
         """A limit block that failed is tried again while the limit holds."""
         for name, when in list(self.retry_block.items()):
@@ -1280,7 +1300,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             rule = self.store.data["limits"].get(name)
             holds = (rule and rule["block"] and name != core.UNKNOWN
                      and self.store.limit_reached(name))
-            paused = holds and self.store.data.get("pause", {}).pop(name, None)
+            paused = holds and self.limit_takes_pause(name)
             held = holds and self.drop_held(name)
             if paused or held:
                 # Paused in the meantime: the end of it must not open access.
@@ -1355,17 +1375,30 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             "и может сделать лучшее основным. MTU подбирает размер пакета без "
             "фрагментации. Маршруты у провайдера программа изменить не может. "
             "При включённом VPN сначала отключите его.")).pack(anchor="w")
+        # One group of tools at a time: the results keep most of the height.
+        tabs = ttk.Frame(frame)
+        tabs.pack(fill="x", pady=(px(10), 0))
+        holder = ttk.Frame(frame)
+        holder.pack(fill="x", pady=(px(8), 0))
+        self.route_groups = {}  # title -> (tab, row)
+
         def group(title):
-            ttk.Label(frame, text=title, style="Muted.TLabel").pack(
-                anchor="w", pady=(px(8), px(2)))
-            row = ttk.Frame(frame)
-            row.pack(fill="x")
+            tab = ttk.Button(tabs, text=title, width=0, style="Nav.TButton",
+                             command=lambda: self.show_route_group(title))
+            row = ttk.Frame(holder)
+            self.route_groups[title] = tab, row
+            row.bind("<Configure>", lambda event:
+                     self.wrap_buttons(event.widget, event.width))
+            self.wrap_buttons(tabs, tabs.winfo_width(), tab)
             return row
 
         def button(row, text, command, style="TButton"):
             made = ttk.Button(row, text=text, style=style, command=command)
-            made.pack(side="left", padx=(0, px(8)))
+            self.wrap_buttons(row, row.winfo_width(), made)
             return made
+
+        tabs.bind("<Configure>", lambda event:
+                  self.wrap_buttons(tabs, event.width))
 
         row = group("Скорость")
         button(row, "Тест скорости", self.speed_test, "Accent.TButton")
@@ -1380,9 +1413,14 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         row = group("Диагностика")
         button(row, "Связь с роутером", self.check_link)
         button(row, "Почему нет интернета?", self.diagnose)
+        row = group("Серверы и сайты")
         button(row, "Пинг сервера…", self.ping_server)
         button(row, "Проверить порт…", self.check_port)
-        row = group("Настройка подключения")
+        button(row, "Проверить сайт…", self.check_site)
+        button(row, "Маршрут…", self.trace_route)
+        self.wait_button = button(row, "", self.toggle_waiting)
+        self.update_wait_button()
+        row = group("Настройка")
         button(row, "Проверить и выбрать лучший", self.check_routes)
         button(row, "Подобрать MTU", self.check_mtu)
         button(row, "Вернуть настройки", self.restore)
@@ -1392,11 +1430,15 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         button(row, "Журнал обрывов", self.show_outages)
         button(row, "Монитор пинга", self.show_ping)
         button(row, "Кто сейчас в сети", self.show_online)
-        row = group("Дом и игры")
+        row = group("Дом и сеть")
         button(row, "Устройства в сети", self.show_devices)
         button(row, "Сервисы доступны?", self.check_services)
         button(row, "Пинг под нагрузкой", self.load_test)
         button(row, "Свои сайты…", self.ask_sites)
+        button(row, "Страница роутера", self.open_router)
+        button(row, "Разбудить ПК…", self.ask_wake)
+
+        self.show_route_group(self.route_group)
 
         bottom = ttk.Frame(frame)
         bottom.pack(side="bottom", fill="x", pady=(px(12), 0))
@@ -1422,6 +1464,32 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             self.log_hint.place(relx=0.5, rely=0.5, anchor="center")
         for line in self.log_lines:
             self.write_log(line)
+
+    def show_route_group(self, title):
+        self.route_group = title
+        for name, (tab, row) in self.route_groups.items():
+            tab.config(style="Active.Nav.TButton" if name == title
+                       else "Nav.TButton")
+            if name == title:
+                row.pack(fill="x")
+            else:
+                row.pack_forget()
+
+    def wrap_buttons(self, row, width, added=None):
+        """Buttons in lines that fit the width; a narrow window adds lines.
+
+        Placed by hand: the columns of a grid would be shared by the lines.
+        """
+        if added:
+            row.buttons = [*getattr(row, "buttons", []), added]
+        gap, x, y, tall = self.theme.px(8), 0, 0, 0
+        for button in getattr(row, "buttons", []):
+            wide = button.winfo_reqwidth()
+            if x and width > 1 and x + wide > width:
+                x, y = 0, y + tall + gap // 2
+            button.place(x=x, y=y)
+            x, tall = x + wide + gap, max(tall, button.winfo_reqheight())
+        row.configure(height=y + tall)
 
     def update_p2p_button(self):
         self.p2p_button.config(
@@ -1540,13 +1608,14 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         if self.watching:
             self.watching.set()
             self.watching = None
-            self.record(self.outages.close(time.time()))
+            # No notice: the watch is stopped, the connection did not return.
+            self.record(self.outages.close(time.time()), False)
 
     def watch_result(self, stop, ok, now):
         if stop is self.watching:  # not a late answer of a stopped watcher
             self.record(self.outages.feed(ok, now))
 
-    def record(self, event):
+    def record(self, event, notify=True):
         if not event:
             return
         clock = time.strftime("%H:%M:%S", time.localtime(event[1]))
@@ -1556,7 +1625,11 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             self.store.add_outage(event[1], event[2])
             self.save()
             self.say(f"{clock}  связи не было {duration(event[2] - event[1])}.")
-            self.log_event(f"Связи не было {duration(event[2] - event[1])}")
+            text = f"Связи не было {duration(event[2] - event[1])}"
+            if notify and self.store.data.get("online_alert"):
+                self.alert("Связь вернулась", text + ".")  # also journalled
+            else:
+                self.log_event(text)
 
     def show_outages(self):
         outages = self.store.data.get("outages", [])
@@ -1766,6 +1839,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
                 # The schedule pauses it again after the next start.
                 self.store.data.get("schedule_done", {}).pop(name, None)
                 self.store.data.get("saver_done", {}).pop(name, None)
+                self.store.data.get("focus", {}).get("paused", {}).pop(name, None)
                 error = self.unblock(name)
                 if error:
                     messagebox.showerror("Не удалось разблокировать", error)
@@ -1778,6 +1852,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         try:
             self.close_more()
             self.cancel_power()
+            self.stop_waiting()
             self.end_auto()
             self.end_priority()
             self.monitor.stop()  # also delivers what is still buffered
