@@ -225,7 +225,7 @@ class Toolbox:
             self.raise_window(self.devices_window)
             return
         px = self.theme.px
-        self.devices_window, box = self.tool_window("Устройства в сети", 700, 440)
+        self.devices_window, box = self.tool_window("Устройства в сети", 800, 440)
         self.devices_label = ttk.Label(
             box, style="Muted.TLabel", wraplength=px(600), justify="left")
         self.devices_label.pack(fill="x", pady=(0, px(8)))
@@ -239,6 +239,10 @@ class Toolbox:
             side="left", padx=px(8))
         ttk.Button(bar, text="Копировать", command=self.copy_devices).pack(
             side="left")
+        ttk.Button(bar, text="Разбудить", command=self.wake_chosen).pack(
+            side="left", padx=px(8))
+        ttk.Button(bar, text="Открыть в браузере",
+                   command=self.open_chosen_page).pack(side="left")
         table = self.devices_tree = ttk.Treeview(
             box, show="headings", columns=("ip", "mac", "name", "seen"),
             selectmode="browse")

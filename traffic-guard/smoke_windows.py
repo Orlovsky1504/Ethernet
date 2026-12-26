@@ -13,6 +13,7 @@ import time
 import tkinter as tk
 import urllib.request
 
+import assist
 import core
 import main
 import speed
@@ -340,6 +341,23 @@ with tempfile.TemporaryDirectory() as folder:
         app.fit_layout(800)
         root.update()
         check(not errors, f"tools of 1.15 ({errors})")
+        # 1.19: the route, waking over the network, a pause that begins later.
+        hop = winnet.trace_hop("127.0.0.1", "127.0.0.1", 4)
+        check(hop[0] == "127.0.0.1" and hop[2], f"one step of a route ({hop})")
+        own = winnet.adapters()[0]["ip"]
+        check(assist.wake("00-11-22-33-44-55", [own]) > 0, "wake packet sent")
+        app.pause_later(name, 10)
+        check(name in app.store.data["later"], "pause planned")
+        app.store.data["later"][name] = time.time() - 1
+        app.later_step()
+        check(winnet.is_blocked(program), "the planned pause begins")
+        check(app.unblock(name) is None, "unblock after the planned pause")
+        app.set_milestone(100)
+        app.milestone_step()
+        app.weekly_step()
+        app.show_page("route")
+        root.update()
+        check(not errors, f"tools of 1.19 ({errors})")
         app.set_tariff("100")
         for show in (app.show_months, app.show_growth, app.show_speed_graph,
                      app.show_provider_report):

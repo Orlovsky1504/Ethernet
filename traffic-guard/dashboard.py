@@ -227,6 +227,7 @@ class Dashboard:
             return
         overview.clear_history(self.store.data)
         self.picked_day = None
+        self.reset_session()
         self.log_event("История трафика очищена")
         self.refresh()
         self.refresh_history()
