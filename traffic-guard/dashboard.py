@@ -214,6 +214,7 @@ class Dashboard:
                 "Блокировки, лимиты и пометки останутся."):
             return
         overview.forget_program(self.store.data, name)
+        self.session_apps.pop(name, None)
         self.log_event(f"Удалена статистика: {name}")
         self.refresh()
 

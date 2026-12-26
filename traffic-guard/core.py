@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.17.0"
+VERSION = "1.18.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
@@ -105,7 +105,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "watched_apps", "saver", "saver_done", "schedule_days", "skip_lan",
          "auto_update", "update_day", "saver_paused", "archive",
          "tariff_mbit", "download_alert", "upload_caps", "profiles",
-         "quiet_hours", "devices")
+         "quiet_hours", "devices", "focus", "pay", "pay_reminded", "sites",
+         "network_profiles", "network_last", "devices_seen")
 
 
 def _count(value, high=2 ** 63):
@@ -259,6 +260,25 @@ def clean_state(loaded):
     if "devices" in loaded:
         data["devices"] = section("devices", lambda _, s: (
             isinstance(s, str) and 0 < len(s) <= NOTE_LENGTH))
+    if "network_profiles" in loaded:
+        data["network_profiles"] = section(
+            "network_profiles", lambda _, t: isinstance(t, str) and bool(t))
+    if "devices_seen" in loaded:
+        data["devices_seen"] = section(
+            "devices_seen", lambda _, d: d == "" or _is_date(d))
+    if isinstance(loaded.get("sites"), list):
+        data["sites"] = [s for s in loaded["sites"] if isinstance(s, str) and s]
+    if isinstance(loaded.get("network_last"), str):
+        data["network_last"] = loaded["network_last"]
+    pay = loaded.get("pay")
+    if (isinstance(pay, dict) and _count(pay.get("day"), 31) and pay["day"]
+            and isinstance(pay.get("text"), str)):
+        data["pay"] = {"day": pay["day"], "text": pay["text"][:NOTE_LENGTH]}
+    focus = loaded.get("focus")
+    if (isinstance(focus, dict) and _count(focus.get("until"))
+            and isinstance(focus.get("paused"), dict)):
+        data["focus"] = {"until": focus["until"], "paused": {
+            n: t for n, t in focus["paused"].items() if _count(t)}}
     if _window(loaded.get("quiet_hours")):
         data["quiet_hours"] = loaded["quiet_hours"]
     if "profiles" in loaded:
@@ -321,7 +341,7 @@ def clean_state(loaded):
                       ("upload_tests", _speed_test), ("events", _event)):
         if isinstance(loaded.get(key), list):
             data[key] = [item for item in loaded[key] if keep(item)]
-    for key in ("digest_day", "norm_day", "update_day"):
+    for key in ("digest_day", "norm_day", "update_day", "pay_reminded"):
         if _is_date(loaded.get(key)):
             data[key] = loaded[key]
     extra = loaded.get("extra")

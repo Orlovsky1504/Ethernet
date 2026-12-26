@@ -403,7 +403,8 @@ class Extras:
                     "daily_digest", "price", "day_norm", "cover_all", "pinned",
                     "watched_apps", "saver", "skip_lan", "auto_update",
                     "tariff_mbit", "download_alert", "upload_caps",
-                    "quiet_hours", "devices"):
+                    "quiet_hours", "devices", "profiles", "network_profiles",
+                    "pay", "sites"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
         self.monitor.skip_lan = bool(data.get("skip_lan"))
@@ -416,6 +417,10 @@ class Extras:
         menu.add_command(label="Загрузить из файла…",
                          command=self.import_settings)
         self.add_profile_menu(menu)
+        self.add_focus_menu(menu)
+        menu.add_command(
+            label=("✓ " if self.store.data.get("pay") else "")
+            + "Напомнить об оплате интернета…", command=self.ask_payment)
         menu.add_separator()
         for key, label, command in (
                 ("speed_bits", "Скорость в Мбит/с", self.toggle_bits),

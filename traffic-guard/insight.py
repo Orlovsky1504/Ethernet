@@ -1,10 +1,12 @@
 """Platform independent numbers behind the 1.8 tools: periods of the table,
 daily allowance, statistics, download time, ping and the text summary."""
 import datetime
+import re
 
 import core
 
-PERIODS = (("today", "Сегодня"), ("yesterday", "Вчера"), ("week", "7 дней"),
+PERIODS = (("today", "Сегодня"), ("session", "С запуска"),
+           ("yesterday", "Вчера"), ("week", "7 дней"),
            ("days30", "30 дней"), ("billing", "Расчётный период"))
 
 
@@ -141,6 +143,12 @@ def bit_rate(speed):
     if round(bits / 1e6) < 1000:  # no decimal: it has to fit on a card
         return f"{bits / 1e6:.0f} Мбит/с"
     return f"{bits / 1e9:.1f} Гбит/с"
+
+
+def is_off(text):
+    """Empty or zero, however it is written: "", "0", "0,00"."""
+    compact = "".join((text or "").split()).replace(",", ".")
+    return not compact or bool(re.fullmatch(r"0+(\.0*)?|\.0+", compact))
 
 
 def parse_number(text):

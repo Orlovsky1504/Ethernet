@@ -63,6 +63,8 @@ class Features:
 
     def set_view(self, key):
         self.period_key = key
+        # Also when the program changes the period, not the list itself.
+        self.period_box.current([k for k, _ in insight.PERIODS].index(key))
         self.period_box.selection_clear()
         self.update_traffic_title()
         self.refresh()
@@ -72,7 +74,8 @@ class Features:
         if self.period_key == "today":
             usage, names = self.store.usage(), self.store.names()
         else:
-            usage = insight.period_usage(self.store, self.period_key)
+            usage = (self.session_apps if self.period_key == "session"
+                     else insight.period_usage(self.store, self.period_key))
             # Blocked and limited programs stay reachable in every period.
             names = (set(usage) | set(self.store.data["blocked"])
                      | set(self.store.data["limits"])

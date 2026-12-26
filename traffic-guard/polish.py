@@ -49,6 +49,7 @@ class Polish:
     def init_polish(self):
         self.session = [0, 0]      # sent, received since the start or a reset
         self.session_peak = 0
+        self.session_apps = {}     # name -> [sent, received], same span
         self.uploads = collections.deque()  # (time, {program: bytes sent})
         self.upload_alerted = {}   # name -> time of the last warning
         self.help_window = None
@@ -72,9 +73,14 @@ class Polish:
         self.session[0] += sent
         self.session[1] += received
         self.session_peak = max(self.session_peak, (sent + received) / elapsed)
+        for name, (up, down) in self.flows.items():
+            item = self.session_apps.setdefault(name, [0, 0])
+            item[0] += up
+            item[1] += down
 
     def reset_session(self):
         self.session, self.session_peak = [0, 0], 0
+        self.session_apps = {}
         self.refresh()
 
     def session_line(self):
@@ -144,7 +150,9 @@ class Polish:
 
     def remember_ui(self):
         ui = self.store.data.setdefault("ui", {})
-        ui.update(page=self.page, sort=list(self.sort), period=self.period_key,
+        ui.update(page=self.page, sort=list(self.sort), # "Since the start" is empty at the next start.
+                  period="today" if self.period_key == "session"
+                  else self.period_key,
                   history_days=self.history_days,
                   active_only=bool(self.active_only.get()),
                   filter=self.filter_key)

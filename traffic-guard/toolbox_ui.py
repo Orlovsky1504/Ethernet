@@ -9,6 +9,7 @@ from tkinter import messagebox, simpledialog, ttk
 
 import auto
 import core
+import daily
 import speed
 import toolbox
 import tools
@@ -103,8 +104,15 @@ class Toolbox:
         self.refresh()
         return errors
 
+    def ask_delete_profile(self, title):
+        if messagebox.askyesno("Профиль", f"Удалить профиль «{title}»?"):
+            self.delete_profile(title)
+
     def delete_profile(self, title):
         if self.store.data.get("profiles", {}).pop(title, None) is not None:
+            bound = self.store.data.get("network_profiles", {})
+            for network in [n for n, t in bound.items() if t == title]:
+                del bound[network]
             self.log_event(f"Удалён профиль «{title}»")
 
     def ask_save_profile(self):
@@ -139,16 +147,17 @@ class Toolbox:
         inner.add_command(label="Сохранить текущие настройки как…",
                           command=self.ask_save_profile)
         if titles:
+            self.add_network_menu(inner, titles)
             remove = self.submenu(inner, "Удалить")
             for title in titles:
                 remove.add_command(
                     label=title,
-                    command=lambda t=title: self.delete_profile(t))
+                    command=lambda t=title: self.ask_delete_profile(t))
 
     # ----- quiet hours -----------------------------------------------------
     def quiet_now(self):
         data = self.store.data
-        if data.get("quiet"):
+        if data.get("quiet") or data.get("focus"):
             return True
         window = data.get("quiet_hours")
         return bool(window and tools.schedule_window(
@@ -187,7 +196,9 @@ class Toolbox:
             for line in toolbox.service_lines(results):
                 self.say(line)
 
-        self.background(lambda: toolbox.check_services(auto.latency), done)
+        services = self.services()
+        self.background(
+            lambda: toolbox.check_services(auto.latency, services), done)
 
     def load_test(self):
         if self.busy:
@@ -214,7 +225,7 @@ class Toolbox:
             self.raise_window(self.devices_window)
             return
         px = self.theme.px
-        self.devices_window, box = self.tool_window("Устройства в сети", 640, 440)
+        self.devices_window, box = self.tool_window("Устройства в сети", 700, 440)
         self.devices_label = ttk.Label(
             box, style="Muted.TLabel", wraplength=px(600), justify="left")
         self.devices_label.pack(fill="x", pady=(0, px(8)))
@@ -229,10 +240,11 @@ class Toolbox:
         ttk.Button(bar, text="Копировать", command=self.copy_devices).pack(
             side="left")
         table = self.devices_tree = ttk.Treeview(
-            box, show="headings", columns=("ip", "mac", "name"),
+            box, show="headings", columns=("ip", "mac", "name", "seen"),
             selectmode="browse")
-        for key, title, width in (("ip", "Адрес", 150), ("mac", "MAC", 180),
-                                  ("name", "Название", 250)):
+        for key, title, width in (("ip", "Адрес", 130), ("mac", "MAC", 160),
+                                  ("name", "Название", 170),
+                                  ("seen", "Впервые замечено", 190)):
             table.heading(key, text=title, anchor="w")
             table.column(key, width=px(width))
         table.pack(fill="both", expand=True)
@@ -268,6 +280,11 @@ class Toolbox:
     def devices_found(self, outcome):
         self.gateway, rows = outcome
         self.device_rows = toolbox.without_echoes(rows, self.gateway)
+        if self.device_rows:
+            daily.note_devices(
+                self.store.data.setdefault("devices_seen", {}),
+                [mac for _, mac in self.device_rows])
+            self.save()
         self.fill_devices()
 
     def device_title(self, address, mac):
@@ -281,9 +298,11 @@ class Toolbox:
             return
         table = self.devices_tree
         table.delete(*table.get_children())
+        seen = self.store.data.get("devices_seen", {})
         for address, mac in self.device_rows:
             table.insert("", "end", iid=address, values=(
-                address, mac, self.device_title(address, mac)))
+                address, mac, self.device_title(address, mac),
+                daily.seen_text(seen.get(mac))))
         self.devices_label.config(text=(
             f"Ответили или недавно были видны: {len(self.device_rows)} (без "
             "этого компьютера). Назовите свои устройства — незнакомые будут "
