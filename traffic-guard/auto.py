@@ -45,13 +45,18 @@ def rate_step(bits):
 
 def latency(targets=watch.TARGETS, timeout=2):
     """Milliseconds to open a TCP connection, or None."""
-    for target in targets:
-        start = time.monotonic()
-        try:
-            with socket.create_connection(target, timeout):
-                return (time.monotonic() - start) * 1000
+    for host, port in targets:
+        try:  # the name lookup is not part of the delay
+            found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except OSError:
-            pass
+            continue
+        for *_, address in found:
+            start = time.monotonic()
+            try:
+                with socket.create_connection(address[:2], timeout):
+                    return (time.monotonic() - start) * 1000
+            except OSError:
+                pass
     return None
 
 

@@ -266,6 +266,18 @@ def file_info(path):
     return result
 
 
+def shutdown_pc():
+    """With no delay Windows does not force programs with unsaved work."""
+    if run([system_exe("shutdown.exe"), "/s", "/t", "0"]).returncode:
+        raise OSError("Windows отказалась выключить компьютер")
+
+
+def sleep_pc():
+    powershell("Add-Type -AssemblyName System.Windows.Forms;"
+               "[void][System.Windows.Forms.Application]::SetSuspendState("
+               "'Suspend',$false,$false)")
+
+
 def open_page(url):
     """Open a web page without giving the browser our administrator rights."""
     system32 = os.path.normpath(system_exe())

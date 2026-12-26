@@ -27,6 +27,7 @@ import tariff
 import polish
 import etw
 import main
+import meter
 import speed
 import tools
 import update
@@ -1948,6 +1949,158 @@ class Version112Tests(unittest.TestCase):
         self.app.toggle_theme()
         self.assertIsNone(self.app.budget_window)
         self.app.refresh()
+
+
+class Version113Tests(unittest.TestCase):
+    """Meter, access for a while, actions after a download and fixes."""
+
+    setUp = Version19Tests.setUp
+    open = Version19Tests.open
+    destroy = Version19Tests.destroy
+
+    def blocked(self):
+        self.app.store.data["blocked"]["a.exe"] = [self.program]
+
+    def firewall(self):
+        return (mock.patch.object(main.winnet, "block"),
+                mock.patch.object(main.winnet, "unblock"),
+                mock.patch.object(main.winnet, "is_blocked",
+                                  return_value=False))
+
+    def test_access_for_a_while_is_closed_again(self):
+        self.blocked()
+        block, unblock, asked = self.firewall()
+        with block as added, unblock, asked:
+            self.assertIsNone(self.app.allow_for("a.exe", 15))
+            self.assertNotIn("a.exe", self.app.store.data["blocked"])
+            self.assertIn("a.exe", core.Store(self.state).data["allow"])
+            self.app.check_allowed()
+            added.assert_not_called()
+            self.app.store.data["allow"]["a.exe"] = 0
+            self.app.check_allowed()
+            added.assert_called_once_with(self.program)
+        self.assertIn("a.exe", self.app.store.data["blocked"])
+        self.assertEqual(self.app.store.data["allow"], {})
+
+    def test_pause_or_limit_cannot_turn_the_owed_block_into_a_short_one(self):
+        for act in (lambda: self.app.start_pause("a.exe", 5), self.over):
+            self.blocked()
+            block, unblock, asked = self.firewall()
+            with block, unblock, asked:
+                self.app.allow_for("a.exe", 15)
+                act()
+            data = self.app.store.data
+            self.assertIn("a.exe", data["blocked"])
+            self.assertEqual(data["allow"], {})
+            self.assertNotIn("a.exe", data.get("pause", {}))
+            self.assertNotIn("a.exe", data.get("auto_blocked", {}))
+
+    def over(self):
+        self.app.store.set_limit("a.exe", 1, True)
+        self.app.store.add("a.exe", 2_000_000, 0)
+        self.app.check_limits()
+
+    def test_only_a_block_of_the_user_can_be_opened_for_a_while(self):
+        self.blocked()
+        for key in ("pause", "auto_blocked", "auto_held", "priority_blocked"):
+            self.app.store.data[key] = {"a.exe": core.today()}
+            self.assertFalse(self.app.can_allow("a.exe"), key)
+            self.app.store.data[key] = {}
+        self.assertTrue(self.app.can_allow("a.exe"))
+
+    def test_failed_block_after_the_access_is_retried(self):
+        self.app.store.data["allow"] = {"a.exe": 0}
+        with mock.patch.object(main.winnet, "block",
+                               side_effect=OSError("no")), \
+                mock.patch.object(main.winnet, "is_blocked",
+                                  return_value=False):
+            self.app.check_allowed()
+        self.assertIn("a.exe", self.app.store.data["allow"])
+        self.assertIn("a.exe", self.app.allow_retry)
+
+    def test_the_new_state_survives_a_restart(self):
+        data = self.app.store.data
+        data.update(allow={"a.exe": 5}, compact=True, on_top=True,
+                    ui={"widths": {"speed": 90}})
+        self.app.store.save()
+        again = core.Store(self.state)
+        self.assertIsNone(again.damaged_copy)
+        self.assertEqual(again.data["allow"], {"a.exe": 5})
+        self.assertEqual(again.data["ui"]["widths"], {"speed": 90})
+        self.assertIn("a.exe", again.names())
+
+    def finish_download(self, action):
+        self.app.await_with("a.exe", action)
+        self.app.alert = mock.Mock()
+        del self.app.awaited["a.exe"]
+        self.app.download_finished("a.exe")
+
+    def test_block_after_a_download(self):
+        block, unblock, asked = self.firewall()
+        with block as added, unblock, asked:
+            self.finish_download("block")
+        added.assert_called_once_with(self.program)
+        self.assertIn("a.exe", self.app.store.data["blocked"])
+
+    def test_shutdown_waits_for_the_countdown_and_can_be_cancelled(self):
+        with mock.patch.object(main.winnet, "shutdown_pc") as off:
+            self.finish_download("off")
+            self.app.power_step()
+            self.app.cancel_power()
+            self.app.power_step()
+            off.assert_not_called()
+            self.finish_download("off")
+            self.app.power_step()
+            off.assert_not_called()
+            self.app.power[1] = time.monotonic() - 1
+            self.app.power_step()
+            off.assert_called_once_with()
+        self.assertIsNone(self.app.power)
+
+    def test_a_countdown_slept_through_does_nothing(self):
+        with mock.patch.object(main.winnet, "sleep_pc") as asleep:
+            self.finish_download("sleep")
+            self.app.power_step()
+            self.app.power[1] = time.monotonic() - 3600
+            self.app.power_step()
+        asleep.assert_not_called()
+
+    def test_cancelled_watch_forgets_the_action(self):
+        self.app.await_with("a.exe", "off")
+        self.app.toggle_await("a.exe")
+        self.assertEqual(self.app.after_actions, {})
+
+    def test_meter(self):
+        found = meter.Meter()
+        found.feed({"a.exe": (1024, 3 * 1024 * 1024)}, 10)
+        self.assertIsNone(found.per_hour())
+        found.feed({}, 50)
+        found.feed({"a.exe": (10 ** 9, 0)}, 3600)  # the PC slept
+        self.assertEqual(found.seconds, 60)
+        self.assertEqual(found.per_hour(), (1024 + 3 * 1024 * 1024) * 60)
+        found.running = False
+        found.feed({"b.exe": (5, 5)}, 1)
+        self.assertEqual([n for n, _ in found.top()], ["a.exe"])
+        self.assertIn("a.exe", meter.report(found, 10 ** 9))
+
+    def test_compact_view_and_hints(self):
+        self.app.toggle_compact()
+        self.assertFalse(self.app.speed_chart.winfo_manager())
+        self.app.toggle_compact()
+        self.assertTrue(self.app.speed_chart.winfo_manager())
+        self.assertEqual(meter.hour_hint(23, 0), "23:00–00:00 — 0 Б")
+
+    def test_name_lookup_is_not_part_of_the_delay(self):
+        found = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.1", 443))]
+        with mock.patch.object(auto.socket, "getaddrinfo",
+                               return_value=found), \
+                mock.patch.object(auto.socket,
+                                  "create_connection") as connect:
+            self.assertIsNotNone(auto.latency((("example.com", 443),)))
+        connect.assert_called_once_with(("10.0.0.1", 443), 2)
+
+    def test_number_with_no_break_spaces(self):
+        self.assertEqual(insight.parse_number("1\xa0234,5"), 1234.5)
 
 
 if __name__ == "__main__":

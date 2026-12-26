@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.12.0"
+VERSION = "1.13.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
@@ -100,7 +100,7 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "schedule_done", "notify_new", "hours", "upload_tests", "ping_host",
          "speed_bits", "upload_alert", "ui", "events", "notes", "hidden",
          "quiet", "daily_digest", "digest_day", "extra", "price", "day_norm",
-         "norm_day", "cover_all")
+         "norm_day", "cover_all", "allow", "compact", "on_top")
 
 
 def _count(value, high=2 ** 63):
@@ -165,6 +165,9 @@ def _layout(ui):
                            and all(type(n) is int for n in v)),
         "zoomed": lambda v: isinstance(v, bool),
         "active_only": lambda v: isinstance(v, bool),
+        "widths": lambda v: (isinstance(v, dict) and all(
+            k in ("speed", "down", "up", "today", "limit")
+            and _count(n, 2000) and n for k, n in v.items())),
     }
     return {k: v for k, v in ui.items() if k in checks and checks[k](v)}
 
@@ -231,6 +234,7 @@ def clean_state(loaded):
             ("retry", lambda _, d: _is_date(d)),
             ("metrics", lambda _, m: m is None or _count(m)),
             ("pause", lambda _, t: _count(t)),
+            ("allow", lambda _, t: _count(t)),
             ("warned", lambda _, d: isinstance(d, str)),
             ("priority_blocked", lambda _, d: d is True),
             ("auto_held", lambda _, d: d is True),
@@ -262,7 +266,7 @@ def clean_state(loaded):
         data["ui"] = _layout(loaded["ui"])
     for key in ("autostart", "watch", "auto_limit", "notify_new",
                 "speed_bits", "upload_alert", "quiet", "daily_digest", "day_norm",
-                "cover_all"):
+                "cover_all", "compact", "on_top"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
     for key, keep in (("speed_tests", _speed_test), ("outages", _outage),
@@ -341,7 +345,7 @@ class Store:
         """Apps to list: active today, blocked, or having a limit."""
         return (set(self.usage(day)) | set(self.data["blocked"])
                 | set(self.data["limits"]) | set(self.data.get("schedules", {}))
-                | self._priority_name())
+                | set(self.data.get("allow", {})) | self._priority_name())
 
     def _priority_name(self):
         rule = self.data.get("priority")
@@ -546,6 +550,7 @@ class Store:
     def prune_paths(self):
         """Forget paths of programs that nothing refers to any more."""
         used = (set(self.data["blocked"]) | set(self.data["limits"])
+                | set(self.data.get("allow", {}))
                 | set(self.data.get("auto_rules", {}))
                 | set(self.data.get("schedules", {})) | self._priority_name()
                 | set(self.data.get("notes", {}))

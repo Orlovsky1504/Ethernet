@@ -33,6 +33,8 @@ HOTKEYS = (
     ("Ctrl+C", "копировать сведения о выбранной программе"),
     ("Ctrl+J", "журнал событий"),
     ("Ctrl+B", "расчётный период и пакеты"),
+    ("Ctrl+R", "замер расхода"),
+    ("Ctrl+K", "компактный вид"),
     ("F1", "эта справка"),
 )
 
@@ -144,6 +146,9 @@ class Polish:
                   history_days=self.history_days,
                   active_only=bool(self.active_only.get()),
                   filter=self.filter_key)
+        if getattr(self, "tree", None):
+            ui["widths"] = {key: int(self.tree.column(key, "width")) for key in
+                            ("speed", "down", "up", "today", "limit")}
         # A hidden or minimized window has no size worth keeping.
         state = self.root.state()
         if state == "normal" and self.root.winfo_width() > 100:
@@ -171,7 +176,9 @@ class Polish:
         for latin, cyrillic, run in (("m", "softsign", self.show_mini),
                                      ("e", "u", self.export),
                                      ("j", "o", self.show_journal),
-                                     ("b", "i", self.show_budget)):
+                                     ("b", "i", self.show_budget),
+                                     ("r", "ka", self.show_meter),
+                                     ("k", "el", self.toggle_compact)):
             for key in dashboard.ctrl_keys(latin, cyrillic):
                 root.bind(key, lambda _, run=run: run())
 
@@ -232,13 +239,16 @@ class Polish:
 
         def work():
             times, problem = [], ""
+            try:  # looked up once, outside of the measured time
+                address = socket.getaddrinfo(
+                    host, port, type=socket.SOCK_STREAM)[0][4][:2]
+            except (socket.gaierror, UnicodeError):
+                raise OSError(f"адрес {host} не найден") from None
             for _ in range(PORT_TRIES):
                 started = time.monotonic()
                 try:
-                    with socket.create_connection((host, port), 3):
+                    with socket.create_connection(address, 3):
                         times.append((time.monotonic() - started) * 1000)
-                except (socket.gaierror, UnicodeError):
-                    raise OSError(f"адрес {host} не найден") from None
                 except ConnectionRefusedError:
                     problem = "сервер отказал в соединении (порт закрыт)"
                 except OSError:

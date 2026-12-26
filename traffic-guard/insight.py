@@ -146,7 +146,8 @@ def bit_rate(speed):
 def parse_number(text):
     """A positive number typed with a comma or a dot, else None."""
     try:
-        value = float((text or "").strip().replace(" ", "").replace(",", "."))
+        # split() also drops the no-break spaces of copied prices.
+        value = float("".join((text or "").split()).replace(",", "."))
     except ValueError:
         return None
     return value if 0 < value < float("inf") else None

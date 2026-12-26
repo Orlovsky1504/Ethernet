@@ -76,6 +76,7 @@ class Extras:
             done = data.setdefault("schedule_done", {})
             if (done.get(name) == stamp
                     or (name in data["blocked"] and not self.held(name))
+                    or name in data.get("allow", {})
                     or not self.known_paths(name)
                     or time.monotonic() < self.schedule_retry.get(name, 0)):
                 continue
@@ -413,6 +414,11 @@ class Extras:
             state="normal" if hidden else "disabled")
         menu.add_command(label="Вернуть все скрытые", command=self.unhide_all,
                          state="normal" if hidden else "disabled")
+        for key, label, command in (
+                ("compact", "Компактный вид (Ctrl+K)", self.toggle_compact),
+                ("on_top", "Окно поверх остальных", self.toggle_on_top)):
+            mark = "✓ " if self.store.data.get(key) else "    "
+            menu.add_command(label=mark + label, command=command)
         menu.add_separator()
         menu.add_command(label="Цена за гигабайт…", command=self.ask_price)
         menu.add_command(label="Очистить историю трафика…",

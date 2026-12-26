@@ -1,6 +1,7 @@
 """TrafficGuard: desktop traffic monitor and connection optimizer."""
 import collections
 import ctypes
+import datetime
 import os
 import queue
 import subprocess
@@ -19,6 +20,7 @@ import watch
 import winnet
 import wlan
 from auto import AutoLimit
+from comfort import Comfort
 from dashboard import Dashboard, ctrl_keys
 from etw import TrafficMonitor
 from extras import Extras
@@ -46,7 +48,7 @@ def duration(seconds):
 
 
 class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
-          Plus):
+          Plus, Comfort):
     def __init__(self, root, data_path=DATA):
         self.root = root
         self.store = core.Store(data_path)
@@ -82,6 +84,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         self.init_more()
         self.init_dashboard()
         self.init_plus()
+        self.init_comfort()
         self.save_failed = False
 
         self.samples = collections.deque(maxlen=SpeedChart.LONGEST)
@@ -100,6 +103,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         width = min(px(1120), root.winfo_screenwidth() - px(40))
         height = min(px(740), root.winfo_screenheight() - px(80))
         self.restore_window(width, height)
+        self.apply_on_top()
         root.minsize(min(px(980), width), min(px(640), height))
 
         try:
@@ -137,6 +141,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
             if child is not self.notice:  # an unread warning stays
                 child.destroy()
         self.mini = self.menu = self.details = None
+        self.hide_hint()
         self.theme = Theme(self.root, self.store.data.get("theme", "dark"))
         px = self.theme.px
         side = ttk.Frame(self.root, style="Side.TFrame", padding=px(12))
@@ -158,6 +163,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
                    command=self.show_journal).pack(fill="x", pady=px(2))
         ttk.Button(side, style="Nav.TButton", text="◔ Период",
                    command=self.show_budget).pack(fill="x", pady=px(2))
+        ttk.Button(side, style="Nav.TButton", text="◷ Замер",
+                   command=self.show_meter).pack(fill="x", pady=px(2))
         ttk.Button(side, style="Nav.TButton", command=self.toggle_theme,
                    text="☀ Светлая тема" if self.theme.name == "dark"
                    else "☾ Тёмная тема").pack(side="bottom", fill="x")
@@ -219,8 +226,10 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
     def build_traffic(self, frame):
         px = self.theme.px
         self.build_traffic_header(frame)
+        compact = self.store.data.get("compact")
         cards = ttk.Frame(frame)
-        cards.pack(fill="x")
+        if not compact:
+            cards.pack(fill="x")
         self.cards = {}
         for column, (key, title) in enumerate((
                 ("down", "СКАЧАНО"), ("up", "ОТДАНО"), ("speed", "СЕЙЧАС"),
@@ -243,7 +252,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
 
         self.speed_chart = SpeedChart(frame, self.theme, 76)
         self.speed_chart.rate = self.rate
-        self.speed_chart.pack(fill="x", pady=px(6))
+        if not compact:
+            self.speed_chart.pack(fill="x", pady=px(6))
         self.bind_speed_chart()
 
         bar = ttk.Frame(frame)
@@ -289,11 +299,14 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         self.tree = ttk.Treeview(holder, show="headings", height=4,
                                  selectmode="browse",
                                  columns=[c[0] for c in self.columns])
+        widths = self.store.data.get("ui", {}).get("widths", {})
         for key, _, width in self.columns:
+            stretch = key in ("app", "note")
+            size = px(width) if stretch else widths.get(key, px(width))
             self.tree.heading(key, command=lambda k=key: self.sort_by(k),
                               anchor="w" if key in ("app", "note") else "e")
-            self.tree.column(key, width=px(width), minwidth=px(60 if key != "note" else 120),
-                             stretch=key in ("app", "note"),
+            self.tree.column(key, width=size, minwidth=px(60 if key != "note" else 120),
+                             stretch=stretch,
                              anchor="w" if key in ("app", "note") else "e")
         self.tree.tag_configure("blocked", foreground=self.theme.c["danger"])
         self.tree.tag_configure("warn", foreground=self.theme.c["warn"])
@@ -308,6 +321,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         self.tree.bind("<Return>", lambda _: self.show_details())
         self.bind_table_keys()
         self.bind_copy_keys()
+        self.bind_cell_hints()
 
     def build_history(self, frame):
         px = self.theme.px
@@ -398,10 +412,11 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         """
         current, down, up = {}, 0, 0
         self.flows = {}
-        hour = time.localtime().tm_hour
+        moment = datetime.datetime.now()  # one clock for the day and the hour
+        day, hour = moment.date().isoformat(), moment.hour
         for pid, (sent, received) in self.monitor.drain().items():
             name = self.name_of(pid)
-            self.store.add(name, sent, received, hour=hour)
+            self.store.add(name, sent, received, day=day, hour=hour)
             current[name] = current.get(name, 0) + sent + received
             flow = self.flows.get(name, (0, 0))
             self.flows[name] = (flow[0] + sent, flow[1] + received)
@@ -421,6 +436,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
             self.session_step(elapsed)
             self.upload_step()
             self.download_step(elapsed)
+            self.comfort_step(elapsed)
             self.speed = {k: v / elapsed for k, v in current.items()}
             self.samples.append((down / elapsed, up / elapsed))
             self.check_monitor()
@@ -529,6 +545,10 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
                 note, tag = f"Авто: пауза {left} с", "warn"
             if self.new_paths(name):
                 note, tag = "Блокировка неполная: появился новый путь", "warn"
+        elif self.allowed(name):
+            until = self.store.data["allow"][name]
+            left = max(int(until - time.time() + 59) // 60, 0)
+            note, tag = f"Разрешено ещё {left} мин", "warn"
         elif self.store.limit_reached(name):
             note, tag = "Лимит превышен", "warn"
         elif (not note and today_sent > 50 * 1024 * 1024
@@ -686,7 +706,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
             free and (not blocked or paused or held
                       or bool(self.new_paths(name))),
             blocked, bool(name), known,
-            free and known and (not blocked or held or paused),
+            free and known and (not blocked or held or paused)
+            and not self.allowed(name),
             not first and free and known and (not blocked or held))
         for button, on in zip(self.actions, enabled):
             button.state(["!disabled" if on else "disabled"])
@@ -734,10 +755,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
                     label=("✓ " if mark == value else "    ") + label,
                     command=lambda v=value: self.mark_auto(item, v))
         menu.add_separator()
-        menu.add_command(
-            label=("✓ " if item in self.awaited else "")
-            + "Сообщить о конце загрузки",
-            command=lambda: self.toggle_await(item))
+        self.add_allow_menu(menu, item)
+        self.add_after_menu(menu, item)
         menu.add_command(label="Пометка…",
                          command=lambda: self.edit_note(item))
         menu.add_command(
@@ -756,6 +775,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
 
     def new_menu(self):
         """The previous popup is destroyed, or every click would leave one."""
+        self.hide_hint()
         if self.menu:
             self.menu.destroy()
         c = self.theme.c
@@ -785,7 +805,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         """Block now and unblock by itself. A running pause gets the new end;
         a permanent block is never shortened."""
         name = name or self.selected()
-        if not name or (name in self.store.data["blocked"]
+        if not name or self.allowed(name) or (name in self.store.data["blocked"]
                         and not self.held(name)
                         and name not in self.store.data.get("pause", {})):
             return
@@ -802,6 +822,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
 
     def start_pause_until(self, name, until):
         """until: unix time. Returns an error text or None."""
+        if self.allowed(name):  # it is owed a block without an end
+            return self.end_allow(name)
         pause = self.store.data.setdefault("pause", {})
         # A pause takes over from the automatic modes: it has its own end.
         self.drop_held(name)
@@ -994,7 +1016,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
             self.refresh()
 
     def unblock_all(self):
-        names = sorted(self.store.data["blocked"])
+        names = sorted(set(self.store.data["blocked"])
+                       | set(self.store.data.get("allow", {})))
         if not names:
             messagebox.showinfo("TrafficGuard", "Заблокированных программ нет.")
             return
@@ -1006,7 +1029,10 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
         self.skip_schedule(names)
         for name in list(self.retry_block):  # or it would be blocked again
             self.drop_retry(name)
-        errors = self.unblock_logged(names, "Разблокировано всё")
+        self.store.data.pop("allow", None)
+        errors = self.unblock_logged(
+            [n for n in names if n in self.store.data["blocked"]],
+            "Разблокировано всё")
         self.refresh()
         if errors:
             messagebox.showerror("Не всё разблокировано", "\n".join(errors))
@@ -1103,6 +1129,7 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
             error = self.block(name)
             if name in self.store.data["blocked"]:
                 self.drop_retry(name)
+                self.store.data.get("allow", {}).pop(name, None)
             if not error:
                 self.log_event(f"Заблокировано вручную: {name}")
             self.refresh()
@@ -1174,6 +1201,8 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
             if name == core.UNKNOWN:  # no program file: nothing to block
                 rule = {**rule, "block": False}
             error = None
+            if rule["block"] and name in self.store.data.get("allow", {}):
+                self.end_allow(name)  # stays blocked without an end
             blocked = self.store.data["blocked"]
             # A block left over from yesterday's limit now belongs to today,
             # otherwise the next unblock retry would lift it. The same for a
@@ -1685,12 +1714,14 @@ class App(AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
                 if error:
                     messagebox.showerror("Не удалось разблокировать", error)
         self.stop_tick()
+        self.end_all_allowed()
         try:
             self.remember_ui()
         except (tk.TclError, AttributeError):
             pass  # cosmetic: must never stop the exit below
         try:
             self.close_more()
+            self.cancel_power()
             self.end_auto()
             self.end_priority()
             self.monitor.stop()  # also delivers what is still buffered
@@ -1717,7 +1748,8 @@ def main():
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True, winmode=0x800)
     kernel32.CreateMutexW.restype = ctypes.c_void_p
     mutex = kernel32.CreateMutexW(None, False, "Global\\TrafficGuard")
-    if ctypes.get_last_error() == 183:  # already running
+    # 183: already exists; 5: it belongs to another administrator.
+    if ctypes.get_last_error() in (183, 5):
         ctypes.windll.user32.MessageBoxW(None, "TrafficGuard уже запущен.", "TrafficGuard", 0)
         return
     try:  # crisp text on scaled screens; must precede the first window
