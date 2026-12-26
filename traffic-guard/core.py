@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.24.0"
+VERSION = "1.25.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
@@ -93,6 +93,33 @@ def printable(name):
     """NTFS allows file names with a lone surrogate, which Tk cannot show: the
     table would stop updating. Such a character is replaced."""
     return name.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
+def showable(state):
+    """The state with every text safe for Tk, for the window: names saved
+    before 1.22, or edited by hand, may hold a lone surrogate. Paths of files
+    stay exact."""
+    def clean(value):
+        if isinstance(value, str):
+            return printable(value)
+        if isinstance(value, list):
+            return [clean(v) for v in value]
+        if isinstance(value, dict):
+            return {printable(k): clean(v) for k, v in value.items()}
+        return value
+
+    result = {}
+    for key, value in state.items():
+        if key not in ("paths", "blocked") or not isinstance(value, dict):
+            result[printable(key)] = clean(value)
+            continue
+        merged = result[key] = {}
+        for name, paths in value.items():
+            name = printable(name)
+            if name in merged:  # no path and so no firewall rule may be lost
+                paths = _texts(merged[name]) + _texts(paths)
+            merged[name] = paths
+    return result
 
 
 def today():

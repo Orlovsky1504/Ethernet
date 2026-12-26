@@ -22,6 +22,7 @@ import insight
 import analysis
 import assist
 import core
+import outlook
 import helpers
 import home
 import qr
@@ -3980,6 +3981,130 @@ class RadarWindowTests(unittest.TestCase):
         app.home_step(1.0)
         self.assertIn("Лимит дня", app.home_status())
         app.toggle_theme()  # the windows are closed with the rest
+
+
+class OutlookTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = os.path.join(folder.name, "state.json")
+
+    def test_dates_of_a_period(self):
+        for text, expected in (
+                ("сегодня", ("2026-07-15", "2026-07-15")),
+                ("вчера", ("2026-07-14", "2026-07-14")),
+                ("7", ("2026-07-09", "2026-07-15")),
+                ("01.07-31.07", ("2026-07-01", "2026-07-31")),
+                ("20.12-05.01", ("2025-12-20", "2026-01-05")),
+                ("20.12 - 05.01.2026", ("2025-12-20", "2026-01-05")),
+                ("20.08", ("2025-08-20", "2025-08-20"))):
+            self.assertEqual(outlook.parse_period(text, "2026-07-15"),
+                             expected, text)
+        for bad in ("", None, "0", "63", "31.02", "a",
+                    "02.01.2026-01.01.2026"):
+            self.assertIsNone(outlook.parse_period(bad, "2026-07-15"), bad)
+
+    def test_report_of_a_period(self):
+        store = core.Store(self.path)
+        store.add("=a.exe", 0, 100, "2026-01-01")
+        store.add("=a.exe", 50, 100, "2026-01-02")
+        lines = outlook.period_lines(store, "2026-01-02", "2026-01-02",
+                                     "2026-01-10")
+        self.assertIn("К такому же периоду перед этим: +50%", lines)
+        self.assertIn("2026-01-02;'=a.exe;100;50",
+                      outlook.period_csv(store, "2026-01-02", "2026-01-02"))
+        self.assertIsNone(outlook.period_change(
+            store, "2026-01-01", "2026-01-02", "2026-01-10"))
+        self.assertEqual(outlook.period_csv(store, "2025-01-01",
+                                            "2025-01-02"), "")
+
+    def test_password_of_a_guest_network(self):
+        for _ in range(100):
+            word = outlook.new_password()
+            self.assertEqual(len(word), outlook.PASSWORD_LENGTH)
+            self.assertFalse(set(word) & set("0O1lI"))
+            for group in outlook.ALPHABETS:
+                self.assertTrue(set(word) & set(group))
+        self.assertIsNone(outlook.network_name("я" * 17))
+        self.assertIsNone(outlook.network_name("  "))
+
+    def test_protection_that_could_not_be_checked_is_not_called_good(self):
+        lines = outlook.safety_lines(None, None, None, None, care.RISKY)
+        self.assertNotIn("Итог: всё в порядке.", lines)
+        lines = outlook.safety_lines(
+            ["домен"], {"g": {"ssid": "x", "security": "WEP"}},
+            [{"ssid": "cafe", "security": "nopass"}],
+            [(3389, "a.exe"), (80, "b.exe")], care.RISKY)
+        self.assertEqual(lines[-1], "Итог: замечаний — 4.")
+
+
+@unittest.skipUnless(os.name == "nt" or os.environ.get("DISPLAY"), "no display")
+class OutlookWindowTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.programs = {}
+        for name in ("a.exe", "b.exe"):
+            self.programs[name] = os.path.join(folder.name, name)
+            open(self.programs[name], "w").close()
+        for name, value in (("block", None), ("unblock", None),
+                            ("is_blocked", False), ("idle_seconds", 0.0)):
+            patch = mock.patch.object(main.winnet, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.root = tk.Tk()
+        with mock.patch.object(main.TrafficMonitor, "start"):
+            self.app = main.App(self.root, os.path.join(folder.name, "s.json"))
+        self.addCleanup(self.root.destroy)
+        self.addCleanup(self.app.stop_tick)
+        for name, path in self.programs.items():
+            self.app.paths[name] = [path]
+            self.app.store.add(name, 1, 1)
+
+    def test_broken_character_in_a_saved_name(self):
+        bad, shown = "a\ud800.exe", "a\ufffd.exe"
+        path = os.path.join(os.path.dirname(self.programs["a.exe"]), "o.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"days": {core.today(): {bad: [1, 1]}}, "limits": {},
+                       "alerted": {}, "ping_host": bad,
+                       "blocked": {bad: ["C:/" + bad], shown: ["D:/x"]},
+                       "paths": {bad: ["C:/" + bad]}}, f)
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        with mock.patch.object(main.TrafficMonitor, "start"):
+            app = main.App(root, path)  # the table used to fail here
+        self.addCleanup(app.stop_tick)
+        self.assertTrue(app.tree.exists(shown))
+        app.show_page("route")
+        app.show_ping()
+        app.ping_window.destroy()
+        # The names are replaced; no path, and so no rule, is lost.
+        self.assertEqual(app.store.data["blocked"][shown],
+                         ["C:/" + bad, "D:/x"])
+
+    def test_pause_of_everything(self):
+        self.app.store.data["priority"] = {"name": "b.exe", "hard": False}
+        with mock.patch.object(main.messagebox, "askyesno", return_value=True):
+            self.app.pause_all(15)
+        self.assertEqual(list(self.app.store.data["pause"]), ["a.exe"])
+
+    def test_traffic_while_away_only(self):
+        self.app.flows = {"a.exe": (1, 2)}
+        self.app.home_step(1.0)
+        self.assertEqual(self.app.away.seconds, 0)
+        main.winnet.idle_seconds.return_value = 600.0
+        self.app.home_step(1.0)
+        self.app.home_step(3600.0)  # the PC slept
+        self.assertEqual(self.app.away.programs, {"a.exe": [1, 2]})
+
+    def test_new_windows_and_their_search(self):
+        self.app.show_period(*outlook.parse_period("7"))
+        self.app.show_away()
+        self.app.show_guest("Гости")
+        self.root.update()
+        titles = [t for t, _ in self.app.functions()]
+        for title, _ in self.app.outlook_functions():
+            self.assertEqual(titles.count(title), 1, title)
 
 
 if __name__ == "__main__":

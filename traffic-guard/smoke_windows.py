@@ -16,6 +16,7 @@ import urllib.request
 import assist
 import core
 import main
+import outlook
 import speed
 import toolbox
 import winnet
@@ -446,6 +447,24 @@ with tempfile.TemporaryDirectory() as folder:
         check(any("роутер" in line for line in app.log_lines),
               f"facts about the connection ({app.log_lines})")
         check(not errors, f"tools of 1.21 ({errors})")
+        app.log_lines.clear()
+        app.check_safety()
+        deadline = time.monotonic() + 90
+        while app.busy and time.monotonic() < deadline:
+            root.update()
+            time.sleep(0.05)
+        check(any(line.startswith("Итог:") for line in app.log_lines)
+              and any("Брандмауэр" in line for line in app.log_lines),
+              f"check of the protection ({app.log_lines})")
+        app.show_period(*outlook.parse_period("7"))
+        app.show_away()
+        app.show_guest("tg smoke")
+        root.update()
+        for window in (app.period_window, app.away_window, app.guest_window):
+            window.destroy()
+        root.update()
+        check(winnet.idle_seconds() >= 0 and not errors,
+              f"tools of 1.25 ({errors})")
         app.store.export_csv(os.path.join(folder, "history.csv"))
         step("CSV export")
     finally:
