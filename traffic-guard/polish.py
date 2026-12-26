@@ -35,6 +35,8 @@ HOTKEYS = (
     ("Ctrl+B", "расчётный период и пакеты"),
     ("Ctrl+R", "замер расхода"),
     ("Ctrl+K", "компактный вид"),
+    ("Ctrl+L", "все мои правила"),
+    ("Ctrl+N", "добавить программу из файла"),
     ("F1", "эта справка"),
 )
 
@@ -178,7 +180,9 @@ class Polish:
                                      ("j", "o", self.show_journal),
                                      ("b", "i", self.show_budget),
                                      ("r", "ka", self.show_meter),
-                                     ("k", "el", self.toggle_compact)):
+                                     ("k", "el", self.toggle_compact),
+                                     ("l", "de", self.show_rules),
+                                     ("n", "te", self.ask_program)):
             for key in dashboard.ctrl_keys(latin, cyrillic):
                 root.bind(key, lambda _, run=run: run())
 
@@ -196,7 +200,7 @@ class Polish:
 
     def show_help(self):
         if self.help_window and self.help_window.winfo_exists():
-            self.help_window.lift()
+            self.raise_window(self.help_window)
             return
         px, c = self.theme.px, self.theme.c
         window = self.help_window = tk.Toplevel(self.root, background=c["bg"])

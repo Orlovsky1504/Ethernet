@@ -48,13 +48,13 @@ class Handy:
     def saver_step(self):
         """Pause background programs until midnight once a limit is used up.
 
-        Once a day for each: a program opened by hand stays open.
+        Once a day for each: a program opened by hand stays open. The pauses
+        end when the mode is switched off or the limit is no longer used up.
         """
         data = self.store.data
-        if not data.get("saver"):
-            return
-        reason = self.used_up()
+        reason = self.used_up() if data.get("saver") else None
         if not reason:
+            self.lift_saver()
             return
         today, now = core.today(), time.monotonic()
         done = data.setdefault("saver_done", {})
@@ -67,6 +67,7 @@ class Handy:
             self.start_pause_until(name, until)
             if name in data["blocked"]:
                 done[name] = today
+                data.setdefault("saver_paused", {})[name] = until
                 paused.append(name)
             else:
                 self.saver_retry[name] = now + SAVER_RETRY
@@ -75,11 +76,30 @@ class Handy:
             self.alert("Экономный режим", f"{reason}. До конца дня "
                        "приостановлены: " + ", ".join(paused) + ".")
 
+    def lift_saver(self):
+        """End the pauses this mode has made and nobody has changed since."""
+        data, now = self.store.data, time.monotonic()
+        made = data.get("saver_paused", {})
+        lifted = []
+        for name, until in list(made.items()):
+            if data.get("pause", {}).get(name) == until:
+                if now < self.saver_retry.get(name, 0):
+                    continue
+                if self.unblock(name):
+                    self.saver_retry[name] = now + SAVER_RETRY
+                    continue
+                data.get("saver_done", {}).pop(name, None)
+                lifted.append(name)
+            del made[name]
+        if lifted:
+            self.log_event("Экономный режим снял паузы: " + ", ".join(lifted))
+
     def toggle_saver(self):
         data = self.store.data
         data["saver"] = not data.get("saver")
         data.pop("saver_done", None)
         self.saver_retry.clear()
+        self.saver_step()
         self.save()
         if data["saver"] and not (data.get("total_limit")
                                   or self.store.month()["mb"]):

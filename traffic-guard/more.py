@@ -39,6 +39,7 @@ class More:
         self.stop_ping()
         self.journal_window = self.week_window = self.ping_window = None
         self.budget_window = self.meter_window = None
+        self.rules_window = self.records_window = None
         self.power_window = None
 
     def tool_window(self, title, width, height):
@@ -61,7 +62,7 @@ class More:
 
     def show_journal(self):
         if self.journal_window and self.journal_window.winfo_exists():
-            self.journal_window.lift()
+            self.raise_window(self.journal_window)
             return
         px, c = self.theme.px, self.theme.c
         self.journal_window, box = self.tool_window("Журнал событий", 680, 460)
@@ -242,7 +243,7 @@ class More:
     # ----- ping monitor ------------------------------------------------------
     def show_ping(self):
         if self.ping_window and self.ping_window.winfo_exists():
-            self.ping_window.lift()
+            self.raise_window(self.ping_window)
             return
         px = self.theme.px
         self.ping_window, box = self.tool_window("Монитор задержки", 640, 390)

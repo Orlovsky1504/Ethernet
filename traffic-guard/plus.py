@@ -20,7 +20,7 @@ class Plus:
     # ----- the billing period ------------------------------------------------
     def show_budget(self):
         if self.budget_window and self.budget_window.winfo_exists():
-            self.budget_window.lift()
+            self.raise_window(self.budget_window)
             return
         px = self.theme.px
         self.budget_window, box = self.tool_window("Расчётный период", 660, 500)

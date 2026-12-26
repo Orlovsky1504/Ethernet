@@ -119,8 +119,8 @@ def summary(store, day=None):
     if month["mb"]:
         line += f" из {core.human(store.month_quota(day) * 1024 * 1024)}"
     if store.data.get("price"):
-        amount = f"{used / 1024 ** 3 * store.data['price']:.2f}"
-        line += f", стоимость ≈ {amount.replace('.', ',')} ₽"
+        import tariff  # it imports this module
+        line += f", стоимость ≈ {tariff.cost(used, store.data['price'])}"
     lines.append(line)
     top = sorted(store.usage(day).items(), key=lambda i: (-sum(i[1]), i[0]))
     if top:

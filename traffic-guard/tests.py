@@ -24,6 +24,7 @@ import more
 import overview
 import plus
 import tariff
+import toolkit
 import polish
 import etw
 import main
@@ -2268,6 +2269,201 @@ class Version114Tests(unittest.TestCase):
         with open(path, encoding="utf-8") as f:
             self.assertIn("boom", f.read())
         self.app.alert.assert_called_once()
+
+
+def packet(source, target, size=100):
+    """Data of an ETW network event."""
+    family = socket.AF_INET6 if ":" in source else socket.AF_INET
+    return (struct.pack("<II", 7, size) + socket.inet_pton(family, target)
+            + socket.inet_pton(family, source))
+
+
+class Version115Tests(unittest.TestCase):
+    """Small screens, all rules, records, adding a program, the local
+    network, the daily update check and the fixes of 1.15."""
+
+    setUp = Version19Tests.setUp
+    open = Version19Tests.open
+    destroy = Version19Tests.destroy
+
+    def test_local_network_can_be_left_out(self):
+        for source, target in (("192.168.1.5", "192.168.1.9"),
+                               ("10.0.0.2", "239.255.255.250"),
+                               ("172.20.1.1", "172.31.255.1")):
+            data = packet(source, target)
+            self.assertIsNotNone(etw.parse_event(10, data), target)
+            self.assertIsNone(etw.parse_event(10, data, True), target)
+        for source, target in (("192.168.1.5", "8.8.8.8"),
+                               ("192.168.1.5", "172.32.0.1"),
+                               ("5.6.7.8", "192.168.1.5")):
+            self.assertIsNotNone(etw.parse_event(11, packet(source, target),
+                                                 True), target)
+        self.assertIsNone(etw.parse_event(
+            26, packet("fe80::1", "ff02::fb"), True))
+        self.assertIsNone(etw.parse_event(
+            26, packet("::ffff:192.168.1.2", "::ffff:10.1.1.1"), True))
+        self.assertIsNotNone(etw.parse_event(
+            26, packet("fe80::1", "2606:4700::1111"), True))
+
+    def test_local_network_setting_reaches_the_monitor(self):
+        self.assertFalse(self.app.monitor.skip_lan)
+        self.app.toggle_lan()
+        self.assertTrue(self.app.monitor.skip_lan)
+        self.assertTrue(core.Store(self.state).data["skip_lan"])
+        self.app.apply_settings(tools.read_backup(tools.backup_text(
+            {"skip_lan": False})))
+        self.assertFalse(self.app.monitor.skip_lan)
+
+    def test_program_is_added_from_its_file(self):
+        folder = os.path.dirname(self.state)
+        path = os.path.join(folder, "New Game.exe")
+        open(path, "w").close()
+        self.assertEqual(self.app.add_program(path), ("new game.exe", None))
+        self.assertEqual(self.app.paths["new game.exe"], [path])
+        self.assertIn("new game.exe", self.app.store.names())
+        self.assertIsNone(self.app.block("new game.exe"))
+        self.app.alert.reset_mock()
+        self.app.store.data["notify_new"] = True
+        self.app.notify_step()
+        self.assertNotIn("New", str(self.app.alert.call_args_list))
+        for bad in ("svchost.exe", "note.txt", "missing.exe"):
+            target = os.path.join(folder, bad)
+            if bad != "missing.exe":
+                open(target, "w").close()
+            self.assertIsNone(self.app.add_program(target)[0], bad)
+
+    def test_all_rules_of_a_program_are_listed_and_removed(self):
+        store = self.app.store
+        self.app.apply_limit("a.exe", 5, True)
+        self.app.set_note("a.exe", "mine")
+        self.app.toggle_mark("pinned", "a.exe")
+        self.app.set_schedule("a.exe", [0, 1], [0])
+        self.assertIsNone(self.app.block("a.exe"))
+        rules = dict(toolkit.ruled_programs(store.data))["a.exe"]
+        self.assertEqual(rules[:2], ["заблокирована",
+                                     "лимит 5 МБ с блокировкой"])
+        self.assertIn("пометка: mine", rules)
+        self.app.show_rules()
+        self.assertEqual(self.app.rules_tree.get_children(), ("a.exe",))
+        self.assertIsNone(self.app.drop_rules("a.exe"))
+        self.app.refresh()
+        self.assertEqual(toolkit.ruled_programs(store.data), [])
+        self.assertEqual(self.app.rules_tree.get_children(), ())
+
+    def test_search_finds_a_program_that_only_has_rules(self):
+        self.app.set_note("quiet.exe", "x")
+        self.assertFalse(self.app.tree.exists("quiet.exe"))
+        self.app.reveal("quiet.exe")
+        self.app.refresh()
+        self.assertEqual(self.app.tree.selection(), ("quiet.exe",))
+
+    def test_records(self):
+        store = core.Store(os.path.join(os.path.dirname(self.state), "r.json"))
+        self.assertEqual(toolkit.records(store), [])
+        self.assertEqual(toolkit.hour_averages(store), [0] * 24)
+        store.add("a.exe", 0, 1000, day="2026-03-01", hour=5)
+        store.add("b.exe", 500, 0, day="2026-03-02", hour=5)
+        lines = "\n".join(toolkit.records(store, "2026-03-03"))
+        self.assertIn("Самый большой день: 01.03", lines)
+        self.assertIn("Больше всех отдала: b.exe", lines)
+        self.assertIn("Самый тихий день: 02.03", lines)
+        self.assertEqual(toolkit.hour_averages(store, "2026-03-03")[5], 750)
+        self.app.show_records()
+
+    def test_hidden_window_is_not_taken_for_a_small_one(self):
+        self.app.layout_shown = None
+        with mock.patch.object(self.app.root, "winfo_height", return_value=200):
+            self.app.fit_layout()
+        self.assertEqual(self.app.layout_shown, (True, True))
+
+    def test_small_window_keeps_the_table(self):
+        app = self.app
+        app.fit_layout(433)  # 1366x768 with a scaling of 150%
+        self.assertFalse(app.cards_row.winfo_manager())
+        self.assertFalse(app.speed_chart.winfo_manager())
+        self.assertTrue(app.summary_line.winfo_manager())
+        app.fit_layout(560)
+        self.assertTrue(app.cards_row.winfo_manager())
+        self.assertFalse(app.speed_chart.winfo_manager())
+        app.fit_layout(740)
+        self.assertTrue(app.speed_chart.winfo_manager())
+        self.assertFalse(app.summary_line.winfo_manager())
+        slaves = app.pages["traffic"].pack_slaves()
+        self.assertLess(slaves.index(app.cards_row),
+                        slaves.index(app.speed_chart))
+        self.assertLess(slaves.index(app.speed_chart),
+                        slaves.index(app.search_bar))
+
+    def saver_with_a_paused_program(self):
+        self.app.paths["steam.exe"] = [self.program]
+        self.app.store.set_total_limit(1)
+        self.app.store.add("chrome.exe", 0, 2 * 1024 * 1024)
+        self.app.toggle_saver()
+        self.assertIn("steam.exe", self.app.store.data["pause"])
+
+    def test_switching_economy_mode_off_ends_its_pauses(self):
+        self.saver_with_a_paused_program()
+        self.app.toggle_saver()
+        self.assertNotIn("steam.exe", self.app.store.data["blocked"])
+
+    def test_a_higher_limit_ends_the_pauses_of_economy_mode(self):
+        self.saver_with_a_paused_program()
+        self.app.store.set_total_limit(100)
+        self.app.saver_step()
+        self.assertNotIn("steam.exe", self.app.store.data["blocked"])
+
+    def test_economy_mode_leaves_a_changed_pause_alone(self):
+        self.saver_with_a_paused_program()
+        self.app.start_pause("steam.exe", 5)
+        self.app.toggle_saver()
+        self.assertIn("steam.exe", self.app.store.data["pause"])
+
+    def test_restored_data_is_on_disk_at_once(self):
+        path = os.path.join(os.path.dirname(self.state), "d.json")
+        store = core.Store(path)
+        store.data["blocked"] = {"a.exe": [self.program]}
+        store.save()
+        with open(path, "w") as f:
+            f.write("{broken")
+        core.Store(path)  # and the program ends before its first save
+        self.assertIn("a.exe", core.Store(path).data["blocked"])
+
+    def test_daily_update_check(self):
+        with mock.patch.object(toolkit.update, "newer",
+                               return_value=("9.0.0", "u")) as newer:
+            self.app.update_step()
+            newer.assert_not_called()  # off unless switched on
+            self.app.toggle_auto_update()
+            self.app.update_step()
+            self.app.update_step()
+            for _ in range(100):
+                if not self.app.jobs.empty():
+                    break
+                time.sleep(0.01)
+            self.app.jobs.get_nowait()()
+        newer.assert_called_once()
+        self.app.alert.assert_called_once()
+
+    def test_search_address_cannot_leave_its_quotes(self):
+        with mock.patch.object(winnet, "system_exe", return_value="/w/s32"), \
+                mock.patch.object(winnet.subprocess, "Popen") as popen:
+            winnet.search_web('a" & calc.exe "')
+        command = popen.call_args[0][0]
+        self.assertEqual(command.count('"'), 4)
+        self.assertNotIn("&", command)
+
+    def test_summary_writes_the_price_like_the_window(self):
+        self.app.store.add("a.exe", 0, 1024 ** 3)
+        self.app.store.data["price"] = 1234.5
+        self.assertIn(tariff.cost(1024 ** 3, 1234.5),
+                      insight.summary(self.app.store))
+
+    def test_minimized_window_is_shown_again(self):
+        self.app.show_journal()
+        window = self.app.journal_window
+        with mock.patch.object(window, "deiconify") as shown:
+            self.app.show_journal()
+        shown.assert_called_once()
 
 
 if __name__ == "__main__":
