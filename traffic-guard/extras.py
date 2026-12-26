@@ -47,7 +47,9 @@ class Extras:
     def current_window(self, name):
         """(stamp, end as unix time) of the active window, or None."""
         rule = self.store.data.get("schedules", {}).get(name)
-        window = rule and tools.schedule_window(rule, datetime.datetime.now())
+        window = rule and tools.schedule_window(
+            rule, datetime.datetime.now(),
+            self.store.data.get("schedule_days", {}).get(name))
         if not window:
             return None
         return (window[0].isoformat(timespec="minutes"),
@@ -95,8 +97,16 @@ class Extras:
             if window:
                 self.store.data.setdefault("schedule_done", {})[name] = window[0]
 
-    def set_schedule(self, name, rule):
-        """rule: [start, end] in minutes, or None. Returns an error or None."""
+    def schedule_text(self, name):
+        """"23:00–07:00 пн–пт" of a program that has a schedule."""
+        data = self.store.data
+        days = tools.days_text(data.get("schedule_days", {}).get(name))
+        return (tools.range_text(data["schedules"][name])
+                + (f" {days}" if days else ""))
+
+    def set_schedule(self, name, rule, days=None):
+        """rule: [start, end] in minutes, or None; days: weekdays, all if
+        empty. Returns an error or None."""
         data = self.store.data
         error = None
         if self.scheduled_until(name):
@@ -107,6 +117,10 @@ class Extras:
             data.setdefault("schedules", {})[name] = rule
         else:
             data.get("schedules", {}).pop(name, None)
+        if rule and days:
+            data.setdefault("schedule_days", {})[name] = days
+        else:
+            data.get("schedule_days", {}).pop(name, None)
         self.schedule_step()
         self.save()
         return error
@@ -122,18 +136,20 @@ class Extras:
         rule = self.store.data.get("schedules", {}).get(name)
         text = simpledialog.askstring(
             "Расписание", f"В какие часы каждый день закрывать сеть для {name}?"
-            "\nНапример 23:00-07:00. Пусто — убрать расписание.\n"
+            "\nНапример 23:00-07:00 или 09:00-18:00 пн-пт (будни, сб, вс)."
+            "\nПусто — убрать расписание.\n"
             "Действует, пока TrafficGuard запущен.", parent=self.root,
-            initialvalue=tools.range_text(rule).replace("–", "-") if rule
+            initialvalue=self.schedule_text(name).replace("–", "-") if rule
             else "")
         if text is None:
             return
-        new = tools.parse_range(text)
+        new = tools.parse_schedule(text)
         if text.strip() and not new:
             messagebox.showerror(
-                "Расписание", "Не понял время. Пример: 23:00-07:00")
+                "Расписание", "Не понял. Примеры: 23:00-07:00, "
+                "09:00-18:00 пн-пт")
             return
-        error = self.set_schedule(name, new)
+        error = self.set_schedule(name, *(new or (None,)))
         self.refresh()
         if error:
             messagebox.showerror("Не удалось разблокировать", error)
@@ -199,7 +215,7 @@ class Extras:
         if facts:
             info += "\n" + facts
         if rule:
-            info += f"\nРасписание: сеть закрыта {tools.range_text(rule)}"
+            info += f"\nРасписание: сеть закрыта {self.schedule_text(name)}"
         publisher = self.publisher_line(paths[-1]) if paths else ""
         if publisher:
             info += "\n" + publisher
@@ -373,15 +389,19 @@ class Extras:
             n: m for n, m in settings.get("auto_rules", {}).items()
             if n not in core.PROTECTED}
         schedules = settings.get("schedules", {})
+        weekdays = settings.get("schedule_days", {})
         for name in set(data.get("schedules", {})) | set(schedules):
             new = None if name in core.PROTECTED else schedules.get(name)
-            if data.get("schedules", {}).get(name) != new:
-                error = self.set_schedule(name, new)
+            days = weekdays.get(name) if new else None
+            if (data.get("schedules", {}).get(name) != new
+                    or data.get("schedule_days", {}).get(name) != days):
+                error = self.set_schedule(name, new, days)
                 if error:
                     errors.append(f"{name}: {error}")
         data["notify_new"] = settings.get("notify_new", False)
         for key in ("upload_alert", "speed_bits", "notes", "hidden", "quiet",
-                    "daily_digest", "price", "day_norm", "cover_all"):
+                    "daily_digest", "price", "day_norm", "cover_all", "pinned",
+                    "watched_apps", "saver"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
         self.save()
@@ -403,7 +423,9 @@ class Extras:
                 ("day_norm", "Предупреждать о превышении дневной нормы",
                  self.toggle_day_norm),
                 ("cover_all", "Закрывать новые копии заблокированных",
-                 self.toggle_cover_all)):
+                 self.toggle_cover_all),
+                ("saver", "Экономный режим: лимит исчерпан — фон на паузу",
+                 self.toggle_saver)):
             mark = "✓ " if self.store.data.get(key) else "    "
             menu.add_command(label=mark + label, command=command)
         menu.add_separator()

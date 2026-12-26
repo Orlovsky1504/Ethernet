@@ -278,6 +278,13 @@ def sleep_pc():
                "'Suspend',$false,$false)")
 
 
+def end_program(name):
+    """Force every process of this exe name to close."""
+    if run([system_exe("taskkill.exe"), "/F", "/IM", name]).returncode:
+        raise OSError(f"Windows не смогла завершить {name}: программа уже "
+                      "закрыта или защищена системой.")
+
+
 def open_page(url):
     """Open a web page without giving the browser our administrator rights."""
     system32 = os.path.normpath(system_exe())

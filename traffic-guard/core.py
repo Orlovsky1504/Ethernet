@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.13.0"
+VERSION = "1.14.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
@@ -100,7 +100,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "schedule_done", "notify_new", "hours", "upload_tests", "ping_host",
          "speed_bits", "upload_alert", "ui", "events", "notes", "hidden",
          "quiet", "daily_digest", "digest_day", "extra", "price", "day_norm",
-         "norm_day", "cover_all", "allow", "compact", "on_top")
+         "norm_day", "cover_all", "allow", "compact", "on_top", "pinned",
+         "watched_apps", "saver", "saver_done", "schedule_days")
 
 
 def _count(value, high=2 ** 63):
@@ -144,6 +145,13 @@ def _window(value):
     return (isinstance(value, list) and len(value) == 2
             and all(_count(v, 24 * 60 - 1) for v in value)
             and value[0] != value[1])
+
+
+def _weekdays(value):
+    """Days of a schedule, Monday is 0."""
+    return (isinstance(value, list) and bool(value)
+            and all(_count(v, 6) for v in value)
+            and len(set(value)) == len(value))
 
 
 def _layout(ui):
@@ -243,6 +251,10 @@ def clean_state(loaded):
             ("schedule_done", lambda _, s: isinstance(s, str)),
             ("notes", lambda _, s: isinstance(s, str) and 0 < len(s) <= NOTE_LENGTH),
             ("hidden", lambda _, h: h is True),
+            ("pinned", lambda _, h: h is True),
+            ("watched_apps", lambda _, h: h is True),
+            ("saver_done", lambda _, d: _is_date(d)),
+            ("schedule_days", lambda _, d: _weekdays(d)),
             ("mtu", lambda _, m: _count(m))):
         if key in loaded:
             data[key] = section(key, keep)
@@ -266,7 +278,7 @@ def clean_state(loaded):
         data["ui"] = _layout(loaded["ui"])
     for key in ("autostart", "watch", "auto_limit", "notify_new",
                 "speed_bits", "upload_alert", "quiet", "daily_digest", "day_norm",
-                "cover_all", "compact", "on_top"):
+                "cover_all", "compact", "on_top", "saver"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
     for key, keep in (("speed_tests", _speed_test), ("outages", _outage),
@@ -298,6 +310,7 @@ class Store:
         self.path = path
         self.data = {"days": {}, "limits": {}, "blocked": {}, "alerted": {}}
         self.damaged_copy = None
+        self.restored = False  # damaged, and taken from the daily copy
         try:
             with _retrying(lambda: open(path, encoding="utf-8-sig")) as f:
                 loaded = json.load(f)  # utf-8-sig: Notepad adds a BOM
@@ -319,6 +332,31 @@ class Store:
             # Keep the damaged file: it may list programs that are blocked.
             self.damaged_copy = self._free_copy_name()
             os.replace(path, self.damaged_copy)
+            self.restored = self._restore_backup()
+
+    def _restore_backup(self):
+        """Take the data of the daily copy; True if it could be used."""
+        try:
+            with open(self.path + ".bak", encoding="utf-8-sig") as f:
+                loaded = json.load(f)
+            if not isinstance(loaded, dict):
+                return False
+            self.data = clean_state(loaded)
+        except (OSError, ValueError, RecursionError):
+            return False
+        return True
+
+    def _back_up(self):
+        """Once a day, from the file that has just been written well."""
+        copy = self.path + ".bak"
+        try:
+            if (os.path.exists(copy) and datetime.date.fromtimestamp(
+                    os.path.getmtime(copy)).isoformat() == today()):
+                return
+            shutil.copyfile(self.path, copy + ".tmp")
+            os.replace(copy + ".tmp", copy)
+        except (OSError, OverflowError, ValueError):
+            pass  # the data itself is saved; the copy is tried next time
 
     def _free_copy_name(self):
         stamp = f"{self.path}.damaged-{today()}"
@@ -345,7 +383,8 @@ class Store:
         """Apps to list: active today, blocked, or having a limit."""
         return (set(self.usage(day)) | set(self.data["blocked"])
                 | set(self.data["limits"]) | set(self.data.get("schedules", {}))
-                | set(self.data.get("allow", {})) | self._priority_name())
+                | set(self.data.get("allow", {}))
+                | set(self.data.get("pinned", {})) | self._priority_name())
 
     def _priority_name(self):
         rule = self.data.get("priority")
@@ -554,7 +593,9 @@ class Store:
                 | set(self.data.get("auto_rules", {}))
                 | set(self.data.get("schedules", {})) | self._priority_name()
                 | set(self.data.get("notes", {}))
-                | set(self.data.get("hidden", {})))
+                | set(self.data.get("hidden", {}))
+                | set(self.data.get("pinned", {}))
+                | set(self.data.get("watched_apps", {})))
         for apps in self.data["days"].values():
             used.update(apps)
         paths = self.data.get("paths", {})
@@ -588,6 +629,7 @@ class Store:
             f.flush()
             os.fsync(f.fileno())
         _retrying(lambda: os.replace(self.path + ".tmp", self.path))
+        self._back_up()
 
 
 def score(series, sent):

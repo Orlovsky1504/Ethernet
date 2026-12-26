@@ -75,6 +75,8 @@ class Features:
             # Blocked and limited programs stay reachable in every period.
             names = (set(usage) | set(self.store.data["blocked"])
                      | set(self.store.data["limits"])
+                     | set(self.store.data.get("schedules", {}))
+                     | set(self.store.data.get("pinned", {}))
                      | set(self.store.data.get("allow", {})))
         if self.active_only.get():
             # The chosen row stays, or a button would lose its program.
