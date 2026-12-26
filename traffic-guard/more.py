@@ -11,6 +11,7 @@ import auto
 import core
 import insight
 import journal
+import meter
 import tariff
 import winnet
 from widgets import PingChart, TopChart
@@ -37,7 +38,8 @@ class More:
         """Before the widgets are rebuilt or destroyed."""
         self.stop_ping()
         self.journal_window = self.week_window = self.ping_window = None
-        self.budget_window = None
+        self.budget_window = self.meter_window = None
+        self.power_window = None
 
     def tool_window(self, title, width, height):
         px, c = self.theme.px, self.theme.c
@@ -123,6 +125,7 @@ class More:
             return
         if self.awaited.pop(name, None) is None:
             self.awaited[name] = journal.DownloadWatch()
+        self.after_actions.pop(name, None)
         self.refresh()
 
     def download_step(self, elapsed):
@@ -134,6 +137,7 @@ class More:
                 continue
             if watched.feed(self.flows.get(name, (0, 0))[1], elapsed):
                 del self.awaited[name]
+                self.download_finished(name)
                 self.alert("Загрузка закончена",
                            f"{name} затих. Получено за время наблюдения: "
                            f"{core.human(watched.total)}.")
@@ -256,6 +260,8 @@ class More:
         self.ping_label = ttk.Label(box)
         self.ping_label.pack(anchor="w")
         self.ping_chart = PingChart(box, self.theme, 180)
+        ttk.Button(bar, text="Сохранить замеры…", command=self.save_ping).pack(
+            side="left")
         self.ping_chart.pack(fill="both", expand=True, pady=(px(8), 0))
         window = self.ping_window
         window.bind("<Destroy>", lambda event: (
@@ -284,6 +290,11 @@ class More:
                 stop.wait(PING_STEP)
 
         threading.Thread(target=loop, daemon=True).start()
+
+    def save_ping(self):
+        self.save_text("Сохранить замеры", ".csv",
+                       f"trafficguard-ping-{core.today()}.csv",
+                       meter.ping_csv(list(self.ping_times)))
 
     def stop_ping(self):
         if self.ping_stop:

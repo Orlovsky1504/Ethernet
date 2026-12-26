@@ -3,6 +3,7 @@ import tkinter as tk
 from tkinter import ttk
 
 import core
+import meter
 
 
 class Card(ttk.Frame):
@@ -36,6 +37,40 @@ class Chart(tk.Canvas):
     def show(self, data):
         self.data = list(data)
         self.redraw()
+
+    hover_x = None   # where the pointer is, for charts with hints
+
+    def bind_hints(self):
+        def move(event):
+            self.hover_x = event.x
+            self.draw_hint()
+
+        def leave(_):
+            self.hover_x = None
+            self.delete("hint")
+
+        self.bind("<Motion>", move)
+        self.bind("<Leave>", leave)
+
+    def hint_at(self, x):
+        return None
+
+    def draw_hint(self):
+        """Also after a redraw: the page is refreshed every second."""
+        self.delete("hint")
+        text = None if self.hover_x is None else self.hint_at(self.hover_x)
+        if not text:
+            return
+        width, _ = self.size()
+        px = self.theme.px
+        item = self.label(width / 2, px(40), text, "center", "text", 10)
+        self.itemconfigure(item, tags="hint")
+        x0, y0, x1, y1 = self.bbox(item)
+        back = self.create_rectangle(
+            x0 - px(8), y0 - px(4), x1 + px(8), y1 + px(4), width=1,
+            fill=self.theme.c["card"], outline=self.theme.c["line"],
+            tags="hint")
+        self.tag_lower(back, item)
 
     def size(self):
         return max(self.winfo_width(), 2), max(self.winfo_height(), 2)
@@ -94,6 +129,12 @@ class DaysChart(Chart):
     def __init__(self, parent, theme, height):
         super().__init__(parent, theme, height)
         self.bind("<Button-1>", self.click)
+        self.bind_hints()
+
+    def hint_at(self, x):
+        date = self.date_at(x)
+        return next((meter.day_hint(row) for row in self.data
+                     if row[0] == date), None)
 
     def date_at(self, x):
         width, _ = self.size()
@@ -137,6 +178,7 @@ class DaysChart(Chart):
         item = self.label(width - left, px(14), "● отдача", "e", "up")
         # Measured, not guessed: text width depends on the font and scaling.
         self.label(self.bbox(item)[0] - px(12), px(14), "● приём", "e", "down")
+        self.draw_hint()
 
 
 class TopChart(Chart):
@@ -173,6 +215,18 @@ class HoursChart(Chart):
 
     title = "По часам"
 
+    def __init__(self, parent, theme, height):
+        super().__init__(parent, theme, height)
+        self.bind_hints()
+
+    def hint_at(self, x):
+        width, _ = self.size()
+        left = self.theme.px(12)
+        if len(self.data) != 24 or not left <= x < width - left:
+            return None
+        hour = min(int((x - left) / ((width - 2 * left) / 24)), 23)
+        return meter.hour_hint(hour, self.data[hour])
+
     def redraw(self):
         self.delete("all")
         width, height = self.size()
@@ -197,6 +251,7 @@ class HoursChart(Chart):
                 self.label(x0 + slot / 2, height - px(9), str(hour), "center",
                            size=8)
         self.create_line(left, bottom, width - left, bottom, fill=c["line"])
+        self.draw_hint()
 
 
 class PingChart(Chart):
