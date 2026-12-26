@@ -323,8 +323,8 @@ class Home:
         self.wifi_save.state(["!disabled" if text else "disabled"])
         self.draw_qr(text)
 
-    def draw_qr(self, text):
-        canvas = self.wifi_canvas
+    def draw_qr(self, text, canvas=None):
+        canvas = canvas or self.wifi_canvas
         canvas.delete("all")
         try:
             grid = qr.encode(text) if text else None
@@ -354,7 +354,7 @@ class Home:
             self.root.clipboard_append(network["password"])
 
     # ----- text windows -----------------------------------------------------
-    def text_window(self, title, lines):
+    def text_window(self, title, lines, extra=()):
         px, c = self.theme.px, self.theme.c
         _, box = self.tool_window(title, 700, 460)
         bar = ttk.Frame(box)
@@ -368,6 +368,9 @@ class Home:
         field.config(state="disabled")
         ttk.Button(bar, text="Копировать",
                    command=lambda: self.copy_widget(field)).pack(side="left")
+        for label, command in extra:
+            ttk.Button(bar, text=label, command=command).pack(
+                side="left", padx=(px(8), 0))
         return field
 
     def show_newcomers(self):

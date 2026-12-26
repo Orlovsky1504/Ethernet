@@ -177,7 +177,7 @@ def read_backup(text):
         raise ValueError("файл повреждён или это не файл настроек") from None
     if not isinstance(loaded, dict) or loaded.get(BACKUP_MARK) != 1:
         raise ValueError("это не файл настроек TrafficGuard")
-    clean = core.clean_state(loaded)
+    clean = core.showable(core.clean_state(loaded))
     return {key: clean[key] for key in BACKUP_KEYS if key in clean}
 
 

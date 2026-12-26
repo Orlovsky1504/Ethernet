@@ -32,6 +32,7 @@ from helpers_ui import Helpers
 from home_ui import Home
 from insights_ui import Insights
 from more import More
+from outlook_ui import Outlook
 from plus import Plus
 from polish import Polish
 from priority import Priority
@@ -59,12 +60,13 @@ def duration(seconds):
 
 class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
-          Radar, Home, Care, Helpers):
+          Outlook, Radar, Home, Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
 
     def __init__(self, root, data_path=DATA):
         self.root = root
         self.store = core.Store(data_path)
+        self.store.data = core.showable(self.store.data)
         self.retry_unblock = 0.0
         self.retry_pause = {}    # name -> when to try to lift a pause again
         self.retry_block = {}    # name -> when to try a failed limit block again
@@ -108,6 +110,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         self.init_helpers()
         self.init_home()
         self.init_radar()
+        self.init_outlook()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -361,6 +364,9 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
     def build_history(self, frame):
         px = self.theme.px
         self.heading(frame, "История", f"Хранятся последние {core.KEEP_DAYS} дня на этом компьютере.")
+        # Beside the title: the rows below have no room left on small screens.
+        ttk.Button(frame, text="Расход за даты…", width=0,
+                   command=self.ask_period).place(relx=1.0, y=0, anchor="ne")
         bar = ttk.Frame(frame)
         bar.pack(fill="x", pady=(0, px(10)))
         self.period = {}
@@ -1459,6 +1465,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         button(row, "Переподключить адаптер…", self.restart_adapter)
         button(row, "Кто занял порт…", self.ask_port)
         button(row, "Открытые порты", self.show_open_ports)
+        button(row, "Проверка защиты", self.check_safety)
         row = group("Серверы и сайты")
         button(row, "Пинг сервера…", self.ping_server)
         button(row, "Проверить порт…", self.check_port)
@@ -1489,6 +1496,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         button(row, "Соседние сети и каналы", self.scan_wifi)
         button(row, "Сигнал Wi-Fi", self.show_signal)
         button(row, "Уборка правил…", self.clean_rules)
+        button(row, "Гостевая сеть: пароль и QR…", self.ask_guest)
 
         self.show_route_group(self.route_group)
 
