@@ -13,8 +13,11 @@ class Card(ttk.Frame):
         ttk.Label(self, text=title, style="CardTitle.TLabel").pack(anchor="w")
         self.value = ttk.Label(self, style="Value.TLabel")
         self.value.pack(anchor="w")
-        self.hint = ttk.Label(self, style="CardHint.TLabel")
+        self.hint = ttk.Label(self, style="CardHint.TLabel", justify="left")
         self.hint.pack(anchor="w")
+        # A large zoom or a long figure wraps the words instead of cutting.
+        self.bind("<Configure>", lambda event: self.hint.config(
+            wraplength=max(event.width - 2 * theme.px(10), 1)))
 
     def show(self, value, hint="", color=""):
         # A long value in the big font would be cut off in a small window.

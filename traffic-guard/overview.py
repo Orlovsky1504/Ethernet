@@ -179,6 +179,8 @@ def forget_program(data, name):
         if pair and month:  # older months keep it: their days are gone
             month[0] = max(month[0] - pair[0], 0)
             month[1] = max(month[1] - pair[1], 0)
+    if data.get("mark"):  # or its snapshot would hide what comes later
+        data["mark"]["seen"].pop(name, None)
     # The count starts from zero, so the limit must be able to act again.
     data.get("alerted", {}).pop(name, None)
     data.get("warned", {}).pop(name, None)
@@ -190,6 +192,7 @@ def clear_history(data):
     data["days"] = {}
     for key in ("hours", "warned", "norm_day", "archive", "milestone_done",
                 "unusual_done", "game_sessions", "net_usage",
-                "metered_warned", "metered_month_warned", "carry"):
+                "metered_warned", "metered_month_warned", "carry", "mark",
+                "week_warned"):
         data.pop(key, None)
     data["alerted"] = {}
