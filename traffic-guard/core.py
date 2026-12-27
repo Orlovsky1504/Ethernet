@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.31.0"
+VERSION = "1.32.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 NAMELESS = "(без имени)"  # a program saved under an empty name
@@ -154,7 +154,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "device_watch", "speed_daily", "speed_day", "recent",
          "last_adapter", "budget", "solo", "game", "game_opts",
          "game_custom", "game_excluded", "game_sessions",
-         "carry", "lag_ms", "away_mb", "theme_auto")
+         "carry", "lag_ms", "away_mb", "theme_auto",
+         "net_usage", "metered", "metered_paused", "metered_warned")
 
 
 def _count(value, high=2 ** 63):
@@ -370,6 +371,18 @@ def clean_state(loaded):
         data["solo"] = {"name": solo["name"], "until": solo["until"], "paused": {
             n: t for n, t in solo["paused"].items() if _count(t)}}
     _clean_games(loaded, data, section)
+    if "net_usage" in loaded:
+        data["net_usage"] = {
+            day: {n: c for n, c in found.items() if isinstance(c, list)
+                  and len(c) == 2 and all(map(_count, c))}
+            for day, found in section("net_usage", lambda k, v: (
+                _is_date(k) and isinstance(v, dict))).items()}
+    for key, keep in (
+            ("metered", lambda _, mb: _count(mb, MAX_LIMIT_MB)),
+            ("metered_paused", lambda _, t: _count(t)),
+            ("metered_warned", lambda _, d: _is_date(d))):
+        if key in loaded:
+            data[key] = section(key, keep)
     carry = loaded.get("carry")
     if (isinstance(carry, dict) and type(carry.get("bytes")) is int
             and abs(carry["bytes"]) < 2 ** 63 and _is_date(carry.get("start"))):
@@ -849,6 +862,9 @@ class Store:
         hours = self.data.get("hours", {})
         for old in set(hours) - set(days):
             del hours[old]
+        networks = self.data.get("net_usage", {})
+        for old in sorted(networks)[:-KEEP_DAYS]:
+            del networks[old]
         archive = self.data.get("archive", {})
         for old in sorted(archive)[:-KEEP_MONTHS]:
             del archive[old]

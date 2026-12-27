@@ -23,6 +23,7 @@ import guard
 import kit
 import main
 import outlook
+import places
 import speed
 import toolbox
 import voyage
@@ -601,6 +602,35 @@ with tempfile.TemporaryDirectory() as folder:
               "the limit of Windows Update is restored")
     finally:
         app.shutdown_game()
+        app.unblock("onedrive.exe")
+        app.stop_tick()
+        app.end_priority()
+        app.monitor.stop()
+        root.destroy()
+
+# Traffic by network and the metered network, added in 1.32.
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+    cloud = os.path.join(folder, "onedrive.exe")
+    shutil.copy(winnet.system_exe("where.exe"), cloud)
+    root = tk.Tk()
+    app = main.App(root, data_path=os.path.join(folder, "state.json"))
+    app.alert = lambda title, text: None
+    try:
+        app.paths["onedrive.exe"] = [cloud]
+        network = app.probe_network()
+        check(network, f"the network is named ({network})")
+        app.net_name, app.net_next = network, float("inf")
+        app.set_metered(network, True)
+        check(winnet.is_blocked(cloud), "a metered network closes a cloud")
+        app.set_metered(network, False)
+        check(not winnet.is_blocked(cloud), "the cloud is open again")
+        app.store.add("onedrive.exe", 1000, 2000, hour=12)
+        app.places_step()
+        app.show_networks()
+        app.show_all_time()
+        app.text_window("day", places.day_lines(app.store.data, core.today()))
+        root.update()
+    finally:
         app.unblock("onedrive.exe")
         app.stop_tick()
         app.end_priority()

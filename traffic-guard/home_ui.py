@@ -100,7 +100,7 @@ class Home:
         focus = data.get("focus") or {}
         playing = data.get("game") or {}
         for made in (focus.get("paused", {}), data.get("saver_paused", {}),
-                     playing.get("paused", {})):
+                     data.get("metered_paused", {}), playing.get("paused", {})):
             if name in made and data.get("pause", {}).get(name) == made[name]:
                 self.unblock(name)
         self.solo_retry.clear()

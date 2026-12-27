@@ -31,6 +31,7 @@ from extras import Extras
 from features import Features
 from game_ui import Game
 from guard_ui import Guard
+from places_ui import Places
 from handy import Handy
 from helpers_ui import Helpers
 from home_ui import Home
@@ -64,7 +65,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
+class App(Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
@@ -119,6 +120,7 @@ class App(Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, P
         self.init_outlook()
         self.init_game()
         self.init_guard()
+        self.init_places()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -511,6 +513,7 @@ class App(Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, P
             self.check_monitor,
             self.check_firewall,
             self.check_limits,
+            self.places_step,
             self.check_pauses,
             self.schedule_step,
             self.focus_step,
@@ -1947,9 +1950,11 @@ class App(Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, P
             self.root.after_cancel(self.after_id)
 
     def close(self):
-        # Those of the game mode end by themselves below: nothing to ask.
+        # Those of the game mode and of a metered network end by themselves
+        # below: nothing to ask.
         pauses = [n for n in self.store.data.get("pause", {})
-                  if not self.paused_by_game(n)]
+                  if not self.paused_by_game(n)
+                  and not self.paused_by_metered(n)]
         lift = False
         if pauses:
             lift = messagebox.askyesnocancel(
@@ -1973,6 +1978,10 @@ class App(Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, P
                     messagebox.showerror("Не удалось разблокировать", error)
         self.stop_tick()
         self.shutdown_game()
+        errors = self.lift_metered()
+        if errors:
+            messagebox.showerror("Не все паузы лимитной сети сняты",
+                                 "\n".join(errors[:10]))
         self.end_all_allowed()
         try:
             self.remember_ui()

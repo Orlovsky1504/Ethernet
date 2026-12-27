@@ -235,6 +235,7 @@ def merge_history(store, days):
     # Older days than can be kept would be dropped by the next save.
     keep = set(sorted(set(store.data["days"]) | set(days))[-core.KEEP_DAYS:])
     added = 0
+    recorded = store.month_recorded()
     for date, apps in days.items():
         if date not in keep:
             continue
@@ -248,6 +249,9 @@ def merge_history(store, days):
                 month[1] += new[1] - old[1]
                 target[name] = new
                 added += 1
+    # The figure of the operator already holds the traffic of these days.
+    if store.carry():
+        store.data["carry"]["bytes"] -= store.month_recorded() - recorded
     return added
 
 
