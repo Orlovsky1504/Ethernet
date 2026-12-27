@@ -21,11 +21,12 @@ PALETTES = {
 
 
 class Theme:
-    def __init__(self, root, name):
+    def __init__(self, root, name, zoom=100):
         self.name = name if name in PALETTES else "dark"
         self.c = PALETTES[self.name]
         # Fonts are sized in points and follow Windows scaling; pixels do not.
-        self.scale = max(root.winfo_fpixels("1i") / 96, 1.0)
+        self.zoom = zoom / 100  # the size chosen in the program
+        self.scale = max(root.winfo_fpixels("1i") / 96, 1.0) * self.zoom
         # A small screen or a large scaling of Windows: tighter controls.
         self.dense = root.winfo_screenheight() / self.scale < 700
         families = set(tkfont.families(root))
@@ -37,6 +38,7 @@ class Theme:
         return int(value * self.scale)
 
     def font(self, size=10, bold=False):
+        size = round(size * self.zoom)
         return (self.family, size, "bold") if bold else (self.family, size)
 
     def apply(self, root):
@@ -94,6 +96,12 @@ class Theme:
               selectbackground=[("readonly", c["card"])],
               selectforeground=[("readonly", c["text"])],
               background=[("active", c["hover"])])
+        # Entries take their font from the widget, not from the style.
+        text = ("TkTextFont" if self.zoom == 1
+                else "{%s} %d" % self.font())
+        for widget in ("TCombobox", "TEntry", "TCombobox*Listbox"):
+            root.option_add(f"*{widget}.font", text)
+
         # The drop-down list is a plain Tk widget: it has no ttk style.
         for option, colour in (("background", "card"), ("foreground", "text"),
                                ("selectBackground", "select"),

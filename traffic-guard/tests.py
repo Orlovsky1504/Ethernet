@@ -47,6 +47,7 @@ import toolkit
 import polish
 import smart
 import etw
+import finishing
 import game
 import main
 import meter
@@ -5311,6 +5312,128 @@ class Version133Tests(unittest.TestCase):
             self.assertIn(title, titles)
         # The smoke test on Windows expects one answer to this.
         self.assertEqual(len(smart.search(titles, "мини-окно")), 1)
+
+
+class Version134BugTests(unittest.TestCase):
+    """The fixes of 1.34."""
+
+    setUp, open, destroy = (Version19Tests.setUp, Version19Tests.open,
+                            Version19Tests.destroy)
+
+    def test_no_daily_speed_test_in_a_metered_network(self):
+        app = self.app
+        app.store.data["speed_daily"] = True
+        app.store.data["metered"] = {"Телефон": 0}
+        for name, expected in (("Телефон", 0), (None, 0), ("Дом", 1)):
+            app.net_name, app.speed_next, app.busy = name, 0, False
+            with mock.patch.object(app, "background") as background:
+                app.speed_daily_step(now=10 ** 9)
+            self.assertEqual(background.call_count, expected, name)
+
+    def test_charger_ends_the_pauses_without_any_network(self):
+        app = self.app
+        app.net_name = None
+        app.store.data["pause"] = {"a.exe": 10 ** 10}
+        app.store.data["blocked"] = {"a.exe": ["x"]}
+        app.store.data["metered_paused"] = {"a.exe": 10 ** 10}
+        with mock.patch.object(main.winnet, "unblock"):
+            app.metered_step()
+        self.assertNotIn("a.exe", app.store.data["blocked"])
+
+
+class Version134Tests(unittest.TestCase):
+    """The tools of 1.34."""
+
+    setUp, open, destroy = (Version19Tests.setUp, Version19Tests.open,
+                            Version19Tests.destroy)
+
+    def test_search_reads_yo_and_the_other_layout(self):
+        titles = ["Счётчик трафика", "Лимит на день", "Мини-окно"]
+        self.assertEqual(smart.search(titles, "счетчик"), [0])
+        self.assertEqual(smart.search(titles, "kbvbn"), [1])
+        self.assertEqual(smart.search(titles, "vbyb-jryj"), [2])
+        self.assertEqual(smart.search(titles, "ффф"), [])
+        self.assertEqual(smart.search(titles, ""), [0, 1, 2])
+
+    def test_a_second_start_is_answered(self):
+        folder = os.path.dirname(self.app.store.path)
+        with mock.patch.object(self.app, "bring_to_front") as show:
+            self.assertTrue(finishing.ask_to_show(
+                folder, sleep=lambda _: self.app.show_request_step()))
+        show.assert_called_once()
+        self.assertFalse(finishing.ask_to_show(folder, 0.3, lambda _: None))
+        self.assertFalse(os.path.exists(self.app.show_request_path()))
+
+    def test_a_hidden_window_comes_back(self):
+        self.app.show_mini()
+        self.app.bring_to_front()
+        self.assertIsNone(self.app.mini)
+        self.assertNotEqual(self.app.root.state(), "withdrawn")
+
+    def test_size_of_the_interface(self):
+        app = self.app
+        usual = app.theme.px(100)
+        column = app.tree.column("down", "width")
+        app.step_zoom(1)
+        self.assertGreater(app.tree.column("down", "width"), column)
+        self.assertEqual(app.zoom(), 115)
+        self.assertGreater(app.theme.px(100), usual)
+        for _ in range(9):
+            app.step_zoom(1)
+        self.assertEqual(app.zoom(), core.ZOOMS[-1])
+        app.show_mini()
+        app.step_zoom(0)
+        self.assertEqual((app.zoom(), app.theme.px(100)), (100, usual))
+        self.assertIsNotNone(app.mini)
+        self.assertEqual(core.clean_state({"zoom": 115})["zoom"], 115)
+        self.assertNotIn("zoom", core.clean_state({"zoom": 4000}))
+
+    def test_when_the_day_limit_runs_out(self):
+        now = datetime.datetime(2030, 1, 1, 12, 0)
+        busy = [(1024 ** 2, 0)] * 100
+        self.assertEqual(
+            finishing.runs_out_at(3600 * 1024 ** 2, busy, now), "13:00")
+        self.assertIsNone(finishing.runs_out_at(10 ** 15, busy, now))
+        self.assertIsNone(finishing.runs_out_at(0, busy, now))
+        self.assertIsNone(finishing.runs_out_at(10, busy[:5], now))
+        self.assertIsNone(finishing.runs_out_at(10, [(1, 1)] * 100, now))
+
+    def test_quick_limit_from_the_table(self):
+        app = self.app
+        with mock.patch.object(main.messagebox, "askyesno",
+                               return_value=False):
+            app.quick_limit("a.exe", 1024)
+            self.assertEqual(app.store.data["limits"]["a.exe"],
+                             {"mb": 1024, "block": False})
+            app.quick_limit("a.exe", 0)
+        self.assertNotIn("a.exe", app.store.data["limits"])
+
+    def test_alerts_without_sound(self):
+        app = self.app
+        app.alert = types.MethodType(main.App.alert, app)
+        app.toggle_setting("silent_alerts", "Уведомления без звука")
+        with mock.patch.object(app.root, "bell") as bell:
+            app.alert("a", "b")
+        bell.assert_not_called()
+
+    def test_news_after_an_update_only(self):
+        app = self.app
+        with mock.patch.object(app, "show_news") as news:
+            app.announce_version()  # a fresh installation
+            app.announce_version()
+            news.assert_not_called()
+            app.store.data["seen_version"] = "1.33.0"
+            app.announce_version()
+            news.assert_called_once()
+        app.show_news()
+        self.assertTrue(app.news_window.winfo_exists())
+
+    def test_minimized_window_becomes_the_mini_one(self):
+        app = self.app
+        app.store.data["mini_on_minimize"] = True
+        with mock.patch.object(app.root, "state", return_value="iconic"):
+            app.mini_if_minimized()
+        self.assertIsNotNone(app.mini)
 
 
 if __name__ == "__main__":

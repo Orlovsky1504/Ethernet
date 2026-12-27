@@ -50,7 +50,10 @@ class More:
         px, c = self.theme.px, self.theme.c
         window = tk.Toplevel(self.root, background=c["bg"])
         window.title(f"{title} — TrafficGuard")
-        window.geometry(f"{px(width)}x{px(height)}")
+        # A large size of the interface must not push it off the screen.
+        window.geometry(
+            f"{min(px(width), window.winfo_screenwidth() - 20)}x"
+            f"{min(px(height), window.winfo_screenheight() - 60)}")
         window.bind("<Escape>", lambda _: window.destroy())
         box = ttk.Frame(window, padding=px(16))
         box.pack(fill="both", expand=True)

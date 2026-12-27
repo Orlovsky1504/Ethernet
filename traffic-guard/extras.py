@@ -425,7 +425,8 @@ class Extras:
                     "game_opts", "game_custom", "game_excluded",
                     "lag_ms", "away_mb", "theme_auto",
                     "metered", "metered_month", "battery_saver",
-                    "weak_signal_alert", "open_network_alert", "mini_alpha"):
+                    "weak_signal_alert", "open_network_alert", "mini_alpha",
+                    "mini_on_minimize", "silent_alerts"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
         self.monitor.skip_lan = bool(data.get("skip_lan"))
