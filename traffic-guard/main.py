@@ -55,6 +55,7 @@ from theme import Theme
 from toolbox_ui import Toolbox
 from voyage_ui import Voyage
 from toolkit import Toolkit
+from tray_ui import Tray
 from widgets import (Card, DaysChart, HoursChart, MiniWindow, Notice,
                      SpeedChart, TopChart)
 
@@ -72,7 +73,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
+class App(Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
@@ -133,6 +134,7 @@ class App(Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage
         self.init_atlas()
         self.init_beacon()
         self.init_compass()
+        self.init_tray()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -167,7 +169,7 @@ class App(Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage
                    else "верные значения сохранены. ") + "Копия старого "
                 f"файла: {self.store.damaged_copy}\nПроверьте правила TrafficGuard_* "
                 "в брандмауэре Windows.")
-        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.protocol("WM_DELETE_WINDOW", self.window_closed)
         # Cyrillic_a is the same key with the Russian layout.
         for key in ctrl_keys("f", "a"):
             root.bind(key, lambda _: self.focus_search())
@@ -180,6 +182,7 @@ class App(Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage
             self.start_watch()
         if os.name == "nt" and self.store.data.get("autostart"):
             self.verify_autostart()
+        self.start_tray()
         self.tick()
 
     # ----- window layout -----------------------------------------------
@@ -586,6 +589,7 @@ class App(Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage
             self.show_request_step,
             self.beacon_step,
             self.compass_step,
+            self.tray_step,
         ]
         for step in steps:
             try:
@@ -730,7 +734,8 @@ class App(Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage
         values = {"app": name, "speed": self.rate(speed),
                   "down": core.human(received), "up": core.human(sent),
                   "today": core.human(sent + received),
-                  "limit": f"{rule['mb']} МБ" if rule else "—", "note": note}
+                  "limit": core.limit_size(rule["mb"]) if rule else "—",
+                  "note": note}
         keys = {"app": name, "speed": speed, "down": received, "up": sent,
                 "today": sent + received, "limit": rule["mb"] if rule else 0,
                 "note": note}
@@ -1209,6 +1214,7 @@ class App(Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage
             "Общий лимит", "Предупредить, когда за день будет израсходовано, МБ\n"
             "(0 — убрать):", self.store.data.get("total_limit", 0))
         if mb is not None:
+            self.store.data.pop("auto_day_limit", None)
             self.store.set_total_limit(mb)
             self.save()
             self.refresh()
@@ -1425,7 +1431,8 @@ class App(Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage
             if rule["block"] and self.firewall_off:
                 suffix += f"\n{self.firewall_warning()}"
             self.save()
-            self.alert("Лимит превышен", f"{name}: больше {rule['mb']} МБ за сегодня.{suffix}")
+            self.alert("Лимит превышен", f"{name}: больше {core.limit_size(rule['mb'])} за сегодня."
+                       f"{suffix}")
         self.retry_failed_blocks()
 
     def limit_takes_pause(self, name):
@@ -1472,22 +1479,25 @@ class App(Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage
         if not (self.notice and self.notice.winfo_exists()):
             self.notice = Notice(self.root, self.theme)
         self.notice.add(title, text)
+        self.tray_alert(title, text)
 
     def check_total(self):
         mb = self.store.total_exceeded()
         if mb:
             self.save()
-            self.alert("Общий лимит", f"За сегодня израсходовано больше {mb} МБ.")
+            self.alert("Общий лимит", f"За сегодня израсходовано больше "
+                       f"{core.limit_size(mb)}.")
         mb = self.store.month_exceeded()
         if mb:
             self.save()
-            self.alert("Лимит на месяц", f"Израсходовано больше {mb} МБ за месяц.")
+            self.alert("Лимит на месяц", f"Израсходовано больше "
+                       f"{core.limit_size(mb)} за месяц.")
         near = self.store.near_limits()
         if near:
             self.save()
             names = {core.TOTAL: "Общий лимит на день", core.MONTH: "Лимит на месяц"}
             self.alert("Лимит почти израсходован", "\n".join(
-                f"{names.get(key, key)}: больше 80% от {mb} МБ." for key, mb in near))
+                f"{names.get(key, key)}: больше 80% от {core.limit_size(mb)}." for key, mb in near))
 
     def p2p(self):
         try:
@@ -2033,6 +2043,7 @@ class App(Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage
                 if error:
                     messagebox.showerror("Не удалось разблокировать", error)
         self.stop_tick()
+        self.stop_tray()
         self.shutdown_game()
         errors = self.lift_metered()
         if errors:
@@ -2090,7 +2101,7 @@ def main():
     root = tk.Tk()
     app = App(root)
     if "--minimized" in sys.argv:
-        root.iconify()
+        app.start_hidden()
     else:
         app.announce_version()
     root.mainloop()

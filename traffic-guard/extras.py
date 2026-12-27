@@ -427,7 +427,9 @@ class Extras:
                     "metered", "metered_month", "battery_saver",
                     "weak_signal_alert", "open_network_alert", "mini_alpha",
                     "mini_on_minimize", "silent_alerts", "title_speed",
-                    "week_limit", "app_period_limits", "period_report"):
+                    "week_limit", "app_period_limits", "period_report",
+                    "tray_off", "close_to_tray", "minimize_to_tray",
+                    "global_keys", "auto_day_limit"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
         if "week_limit" in settings:
@@ -435,6 +437,8 @@ class Extras:
         if "app_period_limits" in settings:
             data.pop("app_period_warned", None)
         self.monitor.skip_lan = bool(data.get("skip_lan"))
+        self.stop_tray()  # the icon and the keys as the file says
+        self.start_tray()
         if data.get("milestone_mb") != step:
             # What is used already is not news, the same as when typed.
             self.set_milestone(data.get("milestone_mb", 0))

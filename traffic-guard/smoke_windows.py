@@ -3,6 +3,7 @@
 It adds and removes a firewall rule and changes the update sharing policy
 (then restores it), so it is meant for CI or a test machine.
 """
+import ctypes as C
 import datetime
 import os
 import shutil
@@ -26,6 +27,7 @@ import outlook
 import places
 import speed
 import toolbox
+import tray
 import voyage
 import winnet
 import wlan
@@ -726,6 +728,24 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         app.end_priority()
         app.monitor.stop()
         root.destroy()
+
+# The icon by the clock and the hotkeys, on a real Windows.
+check(C.sizeof(tray.NOTIFYICONDATAW) == 976, "size of NOTIFYICONDATAW")
+icon = tray.TrayIcon(lambda: [])
+try:
+    step(f"tray window created, icon accepted: {icon.added}")
+    icon.update("TrafficGuard smoke", "warn")
+    step(f"notification accepted: {icon.notify('Smoke', 'test', True)}")
+    failed = icon.set_hotkeys(True)
+    step(f"hotkeys registered, taken by others: {failed}")
+    # What Windows would send: a click on the icon and a hotkey.
+    icon._user.PostMessageW(icon._window, tray.WM_CALL, 0, tray.WM_LBUTTONUP)
+    icon._user.PostMessageW(icon._window, tray.WM_HOTKEY, 2, 0)
+    check(icon.events.get(timeout=5) == "open", "a click on the icon arrives")
+    check(icon.events.get(timeout=5) == "mini", "a hotkey arrives")
+finally:
+    icon.stop()
+check(not icon.added and icon._window is None, "the icon is removed")
 
 # QoS and the registry value of the priority mode, on a real Windows.
 try:

@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.37.0"
+VERSION = "1.38.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 NAMELESS = "(без имени)"  # a program saved under an empty name
@@ -90,6 +90,13 @@ def human(n):
         n /= 1024
 
 
+def limit_size(mb):
+    """A limit the way it reads best: "500 МБ", "2 ГБ", "1,5 ГБ"."""
+    if mb < 1024:
+        return f"{mb} МБ"
+    return human(mb * 1024 * 1024).replace(".0 ", " ")
+
+
 def printable(name):
     """NTFS allows file names with a lone surrogate, which Tk cannot show: the
     table would stop updating. Such a character is replaced."""
@@ -161,7 +168,9 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "hotspot_told", "zoom", "mini_on_minimize", "silent_alerts",
          "seen_version", "title_speed", "week_limit", "week_warned", "mark",
          "app_period_limits", "app_period_warned", "period_seen",
-         "period_report", "quiet_until")
+         "period_report", "quiet_until", "tray_off", "close_to_tray",
+         "minimize_to_tray", "global_keys", "tray_told", "auto_day_limit",
+         "auto_day_limit_day")
 ZOOMS = (90, 100, 115, 130, 150)  # per cent, the size of the interface
 MINI_ALPHAS = (100, 93, 80, 60)  # per cent the mini window is opaque
 
@@ -478,7 +487,9 @@ def clean_state(loaded):
                 "auto_update", "download_alert", "weekly", "online_alert",
                 "unusual_alert", "device_watch", "speed_daily",
                 "battery_saver", "weak_signal_alert", "open_network_alert",
-                "mini_on_minimize", "silent_alerts", "title_speed"):
+                "mini_on_minimize", "silent_alerts", "title_speed",
+                "tray_off", "close_to_tray", "minimize_to_tray",
+                "global_keys", "tray_told", "auto_day_limit"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
     for key, keep in (("speed_tests", _speed_test), ("outages", _outage),
@@ -486,7 +497,7 @@ def clean_state(loaded):
         if isinstance(loaded.get(key), list):
             data[key] = [item for item in loaded[key] if keep(item)]
     for key in ("digest_day", "norm_day", "update_day", "pay_reminded",
-                "weekly_day", "speed_day"):
+                "weekly_day", "speed_day", "auto_day_limit_day"):
         if _is_date(loaded.get(key)):
             data[key] = loaded[key]
     extra = loaded.get("extra")
