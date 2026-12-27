@@ -19,6 +19,7 @@ import watch
 import winnet
 import wlan
 from assist_ui import Assist
+from advice_ui import Advice
 from auto import AutoLimit
 from bonus_ui import Bonus
 from care_ui import Care
@@ -62,7 +63,7 @@ def duration(seconds):
 
 class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
-          Bonus, Kit, Outlook, Radar, Home, Care, Helpers):
+          Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
 
     def __init__(self, root, data_path=DATA):
@@ -369,7 +370,8 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         # Beside the title: the rows below have no room left on small screens.
         dates = ttk.Frame(frame)
         dates.place(relx=1.0, y=0, anchor="ne")
-        for text, command in (("Серия…", self.show_streak),
+        for text, command in (("Где сэкономить…", self.show_savings),
+                              ("Серия…", self.show_streak),
                               ("Сравнить дни…", self.ask_compare),
                               ("Расход за даты…", self.ask_period)):
             ttk.Button(dates, text=text, width=0, command=command).pack(
@@ -1462,11 +1464,13 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         button(row, "Мой IP", self.my_address)
         button(row, "Замеры в CSV…", self.save_speed_csv)
         button(row, "Конвертер скорости…", self.ask_converter)
+        button(row, "Для чего хватит?", self.show_enough)
         row = group("Провайдер")
         button(row, "Скорость по тарифу…", self.ask_tariff)
         button(row, "График замеров", self.show_speed_graph)
         button(row, "Отчёт для провайдера", self.show_provider_report)
         button(row, "Какой тариф нужен?", self.show_plan)
+        button(row, "Когда интернет хуже?", self.show_times)
         row = group("Диагностика")
         button(row, "Проверить всё", self.check_all)
         button(row, "Тест стабильности", self.stability_test)
@@ -1481,7 +1485,10 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         button(row, "Прокси", self.check_proxy)
         button(row, "Файл hosts", self.show_hosts)
         button(row, "Для техподдержки", self.support_info)
-        row = group("Серверы и сайты")
+        button(row, "Сеть просит войти?", self.check_portal)
+        button(row, "Часы компьютера", self.check_clock)
+        button(row, "NAT и IPv6", self.check_nat)
+        row = group("Серверы")
         button(row, "Пинг сервера…", self.ping_server)
         button(row, "Проверить порт…", self.check_port)
         button(row, "Проверить сайт…", self.check_site)

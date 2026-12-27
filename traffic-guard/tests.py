@@ -16,6 +16,7 @@ import types
 import unittest
 from unittest import mock
 
+import advice
 import auto
 import care
 import insight
@@ -3660,7 +3661,7 @@ class HomeTests(unittest.TestCase):
         # The matrices behind these sums were read back by a QR decoder.
         for text, size, expected in (
                 ("WIFI:T:WPA;S:home;P:12345678;;", 29, "80cc0a3d6e91b4ae"),
-                ("я" * 100, 57, "39c250b9f2e64ff2")):
+                ("я" * 100, 57, "35589e6d4c035a3e")):
             grid = qr.encode(text)
             self.assertEqual(len(grid), size)
             self.assertEqual({len(row) for row in grid}, {size})
@@ -4386,6 +4387,126 @@ class BonusWindowTests(unittest.TestCase):
             self.app.lift_pauses()
         info.assert_not_called()
         self.assertNotIn("focus", self.app.store.data)
+
+
+class AdviceTests(unittest.TestCase):
+    """1.28: advice from the recorded data and read-only checks."""
+
+    def test_non_ascii_qr_says_that_it_is_utf8(self):
+        self.assertTrue(qr._header("пароль".encode(), 3).startswith(
+            qr.UTF8_MARK + "0100"))
+        self.assertTrue(qr._header(b"password", 3).startswith("0100"))
+        for level in ("M", "L"):
+            for version in range(1, 11):
+                size = qr.capacity(version, level, False)
+                self.assertLessEqual(
+                    len(qr._header(b"\xff" * size, version)) + 8 * size,
+                    (qr.TOTAL[version - 1] - qr.BLOCKS[level][version - 1][0]
+                     * qr.BLOCKS[level][version - 1][1]) * 8)
+
+    def test_enough_speed(self):
+        text = "\n".join(advice.enough_lines(10, None, 80))
+        self.assertIn("✓ Видео Full HD", text)
+        self.assertIn("✗ Видео 4K", text)
+        self.assertIn("? Видеозвонок вдвоём", text)
+        self.assertIn("✗ Онлайн-игры: нужно пинг до 60 мс", text)
+        self.assertIn("на 4 потока", "\n".join(advice.enough_lines(100, 50, 5)))
+        self.assertIn("на 12 потоков",
+                      "\n".join(advice.enough_lines(300, 50, 5)))
+
+    def test_times_of_day(self):
+        def at(hour):
+            return int(time.mktime((2026, 5, 4, hour, 0, 0, 0, 0, -1)))
+
+        tests = [[at(h), mbit, "s"] for h, mbit in
+                 ((3, 100), (4, 100), (20, 40), (21, 60))]
+        text = "\n".join(advice.times_lines(tests, [[at(20), at(20) + 600]]))
+        self.assertIn("Медленнее всего — вечер 18–24: на 50%", text)
+        self.assertIn("обрывов: 1, 10 мин", text)
+        self.assertIn("хотя бы по два", "\n".join(
+            advice.times_lines(tests[:3], [])))
+        self.assertIn("не из чего", advice.times_lines([], [])[0])
+
+    def test_savings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = core.Store(os.path.join(folder, "s.json"))
+            self.assertIn("не записано",
+                          advice.savings_lines(store, "2026-05-10")[0])
+            gb = 1024 ** 3
+            store.add("onedrive.exe", 0, gb, "2026-05-10")
+            store.add("chrome.exe", 0, 3 * gb, "2026-05-10")
+            store.add("qbittorrent.exe", 0, gb, "2026-05-01")  # too old
+            store.data["price"] = 10
+            text = "\n".join(advice.savings_lines(store, "2026-05-10"))
+            self.assertIn("25% (≈ 300,00", text)
+            self.assertIn("• onedrive.exe", text)
+            self.assertNotIn("qbittorrent", text)
+            self.assertNotIn("• chrome.exe", text)
+
+    def test_sign_in_page(self):
+        answers = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                status, body = answers.pop(0)
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        for status, body, expected in (
+                (200, advice.PORTAL_ANSWER, "open"),
+                (200, b"<html>sign in", "portal"), (302, b"", "portal"),
+                (503, b"", "offline")):
+            answers.append((status, body))
+            self.assertEqual(advice.portal_state(
+                "127.0.0.1", server.server_port), expected)
+
+    def test_clock_answer(self):
+        server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(server.close)
+        server.bind(("127.0.0.1", 0))
+        server.settimeout(5)
+
+        def serve(echo):
+            data, address = server.recvfrom(100)
+            stamp = struct.pack(
+                "!II", int(time.time() + 100) + advice.NTP_EPOCH, 0)
+            mark = data[40:48] if echo else bytes(8)
+            server.sendto(bytes((0x24, 2)) + bytes(22) + mark + stamp + stamp,
+                          address)
+
+        for echo in (True, False):
+            thread = threading.Thread(target=serve, args=(echo,))
+            thread.start()
+            ask = lambda: advice.clock_offset(
+                ("127.0.0.1",), server.getsockname()[1], 1)
+            if echo:
+                self.assertAlmostEqual(ask()[0], 100, delta=2)
+            else:  # not an answer to our question
+                self.assertRaises(OSError, ask)
+            thread.join()
+        self.assertIn("отстают на 100 с", advice.clock_lines(100, "x")[0])
+        self.assertIn("спешат на 3 мин", advice.clock_lines(-180, "x")[0])
+
+    def test_address_translation(self):
+        def text(own, *hops):
+            return "\n".join(advice.nat_lines(own, list(hops)))
+
+        self.assertIn("NAT нет", text("8.8.4.4"))
+        self.assertIn("CGNAT", text("192.168.1.2", "192.168.1.1", "100.64.0.1"))
+        self.assertIn("двойной NAT",
+                      text("192.168.1.2", "192.168.1.1", "10.0.0.1"))
+        self.assertIn("не видно",
+                      text("192.168.1.2", "192.168.1.1", "5.6.7.8", "10.0.0.1"))
+        self.assertIn("нельзя", text("192.168.1.2", "192.168.1.1", None))
 
 
 if __name__ == "__main__":
