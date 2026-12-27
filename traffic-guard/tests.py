@@ -26,6 +26,7 @@ import assist
 import bonus
 import bonus_ui
 import core
+import guard
 import outlook
 import helpers
 import home
@@ -4887,6 +4888,141 @@ class GameWindowTests(unittest.TestCase):
         app.store.add("a.exe", 10 ** 7, 0)
         self.assertNotIn("до 0", app.allowance_line())
         self.assertIn("исчерпан", app.allowance_line())
+
+
+class Version131Tests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = os.path.join(folder.name, "s.json")
+        self.store = core.Store(self.path)
+
+    def test_lag_after_half_a_minute_without_answers(self):
+        stats = game.PingStats()
+        for ms in [20] * 15 + [None] * game.BASE:
+            stats.add(ms)
+        self.assertFalse(stats.add(20))  # raised TypeError before 1.31
+        self.assertFalse(stats.add(25))
+
+    def test_correction_of_the_operator(self):
+        for day in ("2026-03-01", "2026-03-02", "2026-03-03", "2026-03-04"):
+            self.store.add("a.exe", 0, 100 * 1024 ** 2, day=day)
+        self.store.set_month_limit(10000, 1)
+        day = "2026-03-04"
+        self.store.set_remaining(6000 * 1024 ** 2, day)
+        self.assertEqual(self.store.month_used(day), 4000 * 1024 ** 2)
+        self.assertEqual(self.store.month_recorded(day), 400 * 1024 ** 2)
+        # New traffic is added on top, the pace stays that of this computer.
+        self.store.add("a.exe", 0, 1024 ** 2, day=day)
+        self.assertEqual(self.store.month_used(day), 4001 * 1024 ** 2)
+        total = self.store.forecast(day)["total"]
+        self.assertLess(total, (4001 + 101 * 28) * 1024 ** 2)
+        self.assertEqual(tariff.period(self.store, day)["used"],
+                         4001 * 1024 ** 2)
+        # It is saved, and it does not reach the next billing month.
+        self.store.save()
+        again = core.Store(self.path)
+        self.assertIsNone(again.damaged_copy)
+        self.assertEqual(again.month_used(day), 4001 * 1024 ** 2)
+        self.assertEqual(again.carry("2026-04-01"), 0)
+        again.set_remaining(None, day)
+        self.assertEqual(again.month_used(day), 401 * 1024 ** 2)
+
+    def test_correction_without_a_limit_does_nothing(self):
+        self.store.data["carry"] = {"bytes": 10 ** 9, "start": "2026-03-01"}
+        self.assertEqual(self.store.month_used("2026-03-02"), 0)
+
+    def test_new_settings_are_kept(self):
+        good = {"lag_ms": 150, "away_mb": 200, "theme_auto": True,
+                "carry": {"bytes": -5, "start": "2026-03-01"}}
+        self.assertEqual({k: core.clean_state(good)[k] for k in good}, good)
+        bad = {"lag_ms": 5, "away_mb": "1", "carry": {"bytes": "1"}}
+        self.assertFalse(set(bad) & set(core.clean_state(bad)))
+        saved = tools.read_backup(tools.backup_text(good))
+        self.assertLessEqual({"lag_ms", "away_mb", "theme_auto"}, set(saved))
+
+    def test_slow_connection_and_recovery(self):
+        watched = guard.LagWatch()
+        news = [watched.feed(ms, 100) for ms in
+                (20, 500, None, 30, 400, 20, 20, 500, 20, 20, 20, 20)]
+        self.assertEqual(news, [None] * 4 + ["bad"] + [None] * 6 + ["good"])
+
+    def test_traffic_of_an_absence_is_reported_once(self):
+        away = guard.Away()
+        flows = {"a.exe": (0, 60), "b.exe": (0, 50)}
+        self.assertIsNone(away.feed(1, flows, 100))
+        self.assertEqual(away.feed(guard.AWAY_AFTER, flows, 100),
+                         (110, "a.exe"))
+        self.assertIsNone(away.feed(guard.AWAY_AFTER + 1, flows, 100))
+        self.assertIsNone(away.feed(0, flows, 100))
+        self.assertIsNotNone(away.feed(guard.AWAY_AFTER, flows, 100))
+
+    def test_ports_of_the_router(self):
+        found = guard.scan_ports("192.168.0.1", lambda _, p: p in (80, 23))
+        self.assertEqual(found, [23, 80])
+        text = "\n".join(guard.router_lines("192.168.0.1", found))
+        self.assertIn("⚠    23", text)
+        self.assertIn("•    80", text)
+
+
+class Version131WindowTests(unittest.TestCase):
+    setUp, open, destroy = (Version19Tests.setUp, Version19Tests.open,
+                            Version19Tests.destroy)
+
+    def prepare(self):
+        app = self.app
+        app.root.after_cancel(app.after_id)
+        app.alert = mock.Mock()
+        return app
+
+    def test_warning_about_the_connection(self):
+        app = self.prepare()
+        app.set_lag(100)
+        for second in range(3):
+            app.lag_result(None, now=1000.0 + second * 15)
+        app.alert.assert_called_once()
+        for second in range(3, 8):
+            app.lag_result(20, now=1000.0 + second * 15)
+        self.assertEqual(app.alert.call_count, 2)
+        app.set_lag(0)
+        self.assertNotIn("lag_ms", app.store.data)
+
+    def test_traffic_while_nobody_is_there(self):
+        app = self.prepare()
+        app.set_idle_alert(1)
+        app.flows = {"a.exe": (0, 2 * 1024 ** 2)}
+        with mock.patch.object(main.winnet, "idle_seconds",
+                               lambda: guard.AWAY_AFTER + 1):
+            app.idle_step()
+            app.idle_step()
+        app.alert.assert_called_once()
+
+    def test_more_than_the_limit_cannot_be_left(self):
+        app = self.prepare()
+        app.store.set_month_limit(100, 1)
+        self.assertIsNotNone(app.set_remaining(101))
+        self.assertIsNone(app.set_remaining(40))
+        self.assertEqual(app.store.month_used(), 60 * 1024 ** 2)
+
+    def test_theme_of_windows_until_chosen_by_hand(self):
+        app = self.prepare()
+        with mock.patch.object(main.winnet, "apps_use_light", lambda: True):
+            app.toggle_theme_auto()
+            self.assertEqual(app.theme.name, "light")
+            app.toggle_theme()
+            app.follow_theme()
+        self.assertEqual(app.theme.name, "dark")
+        self.assertNotIn("theme_auto", app.store.data)
+
+    def test_new_functions_are_found(self):
+        titles = [title for title, _ in self.app.functions()]
+        for title, _ in self.app.guard_functions():
+            self.assertIn(title, titles)
+
+    def test_log_takes_any_text(self):
+        app = self.prepare()
+        app.say("a\ud800b")
+        app.toggle_theme()  # writes the whole log into the new window
 
 
 if __name__ == "__main__":

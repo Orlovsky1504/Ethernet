@@ -422,7 +422,8 @@ class Extras:
                     "pay", "sites",
                     "milestone_mb", "weekly", "online_alert",
                     "unusual_alert", "device_watch", "speed_daily",
-                    "game_opts", "game_custom", "game_excluded"):
+                    "game_opts", "game_custom", "game_excluded",
+                    "lag_ms", "away_mb", "theme_auto"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
         self.monitor.skip_lan = bool(data.get("skip_lan"))
@@ -444,6 +445,7 @@ class Extras:
         self.add_focus_menu(menu)
         self.add_assist_menu(menu)
         self.add_home_menu(menu)
+        self.add_guard_menu(menu)
         menu.add_command(
             label=("✓ " if self.store.data.get("budget") else "")
             + "Разовый бюджет трафика…", command=self.ask_budget)

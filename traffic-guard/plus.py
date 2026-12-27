@@ -23,7 +23,7 @@ class Plus:
             self.raise_window(self.budget_window)
             return
         px = self.theme.px
-        self.budget_window, box = self.tool_window("Расчётный период", 660, 500)
+        self.budget_window, box = self.tool_window("Расчётный период", 760, 520)
         self.budget_label = ttk.Label(box, justify="left")
         self.budget_label.pack(anchor="w", pady=(px(4), px(8)))
         bar = ttk.Frame(box)
@@ -31,7 +31,8 @@ class Plus:
         for text, command in (("Лимит на месяц…", self.month_limit),
                               ("Докупил пакет…", self.buy_package),
                               ("Цена за ГБ…", self.ask_price),
-                              ("На что хватит?", self.show_left)):
+                              ("На что хватит?", self.show_left),
+                              ("У оператора…", self.ask_remaining)):
             ttk.Button(bar, text=text, command=command).pack(
                 side="left", padx=(0, px(8)))
         self.budget_chart = BudgetChart(box, self.theme, 260)
@@ -53,6 +54,11 @@ class Plus:
             if package:
                 line += f" (в том числе пакет {package} МБ)"
             lines.append(line)
+            carry = self.store.carry()
+            if carry:
+                lines.append(
+                    f"Поправка по данным оператора: {'+' if carry > 0 else '−'}"
+                    f"{core.human(abs(carry))}")
             lines.append(
                 (f"Осталось {core.human(quota - used)}" if used < quota
                  else f"Перерасход {core.human(used - quota)}")

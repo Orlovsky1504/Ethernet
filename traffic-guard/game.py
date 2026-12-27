@@ -181,8 +181,9 @@ class PingStats:
         """True if this sample is a lag spike."""
         usual = median([m for m in list(self.recent)[-BASE:] if m is not None])
         enough = sum(m is not None for m in self.recent) >= 10
-        spike = enough and (ms is None
-                            or ms > usual + max(50.0, usual * 0.8))
+        # usual is None after half a minute without a single answer.
+        spike = enough and (ms is None or (
+            usual is not None and ms > usual + max(50.0, usual * 0.8)))
         self.recent.append(ms)
         self.count += 1
         self.spikes += spike

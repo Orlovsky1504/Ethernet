@@ -31,14 +31,15 @@ def period(store, day=None):
     last = (datetime.date.fromisoformat(day)
             + datetime.timedelta(days=left - 1))
     points, used = [], 0
+    carry = store.carry(day)  # the correction by the figure of the operator
     for offset in range((last - first).days + 1):
         date = (first + datetime.timedelta(days=offset)).isoformat()
         if date <= day:
             used += sum(store.totals(date))
-            points.append((date, used))
+            points.append((date, max(used + carry, 0)))
         else:
             points.append((date, None))
-    return {"start": start, "end": last.isoformat(), "used": used,
+    return {"start": start, "end": last.isoformat(), "used": store.month_used(day),
             "left": left, "points": points,
             "quota": store.month_quota(day) * 1024 * 1024}
 
