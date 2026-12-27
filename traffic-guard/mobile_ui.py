@@ -211,7 +211,7 @@ class Mobile:
 
     def functions(self):
         return super().functions() + self.mobile_functions() + [
-            ("Мини-окно: сменить прозрачность", self.next_mini_alpha)]
+            ("Прозрачность мини-окна: сменить", self.next_mini_alpha)]
 
     def add_home_menu(self, menu):
         super().add_home_menu(menu)

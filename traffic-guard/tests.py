@@ -5309,6 +5309,8 @@ class Version133Tests(unittest.TestCase):
         titles = [title for title, _ in self.app.functions()]
         for title, _ in self.app.mobile_functions():
             self.assertIn(title, titles)
+        # The smoke test on Windows expects one answer to this.
+        self.assertEqual(len(smart.search(titles, "мини-окно")), 1)
 
 
 if __name__ == "__main__":
