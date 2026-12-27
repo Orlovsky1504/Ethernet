@@ -21,6 +21,8 @@ import care
 import insight
 import analysis
 import assist
+import bonus
+import bonus_ui
 import core
 import outlook
 import helpers
@@ -4250,6 +4252,140 @@ class KitWindowTests(unittest.TestCase):
         self.assertEqual(len(self.app.kit_windows), 4)
         self.assertTrue(all(w.winfo_exists()
                             for w in self.app.kit_windows.values()))
+
+
+class BonusTests(unittest.TestCase):
+    def store(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return core.Store(os.path.join(folder.name, "state.json"))
+
+    def test_who_uses_up_the_plan(self):
+        store = self.store()
+        self.assertIn("ещё не записано",
+                      bonus.eaters_lines(store, "2026-07-10")[0])
+        store.set_month_limit(100, 1)
+        for day in range(1, 6):
+            store.add("big.exe", 0, 30 * 1024 * 1024, day=f"2026-07-0{day}")
+        store.add("small.exe", 0, 1024, day="2026-07-05")
+        text = "\n".join(bonus.eaters_lines(store, "2026-07-05"))
+        self.assertIn("150% лимита", text)
+        self.assertIn("→", text)
+        self.assertLess(text.index("big.exe"), text.index("small.exe"))
+
+    def test_who_sends_the_most(self):
+        store = self.store()
+        mb = 1024 * 1024
+        store.add("cloud.exe", 50 * mb, mb, day="2026-07-10")
+        store.add("web.exe", 20 * mb, 500 * mb, day="2026-07-09")
+        store.add("quiet.exe", mb, mb, day="2026-07-10")
+        store.add("old.exe", 90 * mb, 0, day="2026-07-01")
+        lines = bonus.upload_lines(store, "2026-07-10")
+        self.assertTrue(any(l.startswith("⚠") and "cloud.exe" in l
+                            for l in lines))
+        self.assertTrue(any(l.startswith(" ") and "web.exe" in l
+                            for l in lines))
+        self.assertNotIn("quiet.exe", "".join(lines))
+        self.assertNotIn("old.exe", "".join(lines))
+
+    def test_weekends_against_working_days(self):
+        store = self.store()
+        store.add("a.exe", 0, 1024, day="2026-07-10")  # Friday
+        self.assertIn("Нужны", bonus.weekend_lines(store, "2026-07-13")[0])
+        store.add("a.exe", 0, 3072, day="2026-07-11")  # Saturday
+        self.assertIn("Выходные к будням: +200%",
+                      bonus.weekend_lines(store, "2026-07-13"))
+
+    def test_speed_converter(self):
+        self.assertEqual(bonus.parse_speed("100"), 12_500_000)
+        self.assertEqual(bonus.parse_speed("100 Мбит/с"), 12_500_000)
+        self.assertEqual(bonus.parse_speed("1 Gbit/s"), 125_000_000)
+        self.assertEqual(bonus.parse_speed("12,5 МБ/с"), 12.5 * 1024 ** 2)
+        for bad in ("", None, "0", "-1", "abc", "5 б", "1e9", "99999999999"):
+            self.assertIsNone(bonus.parse_speed(bad), bad)
+        self.assertIn("1 ГБ скачается за 1 мин 26 с",
+                      bonus.speed_lines(12_500_000))
+
+    def test_stability_finds_the_weak_part(self):
+        def verdict(router, internet):
+            return bonus.stability_lines(router, internet)[-1]
+
+        steady = [5] * 50
+        lost = [5] * 40 + [None] * 10
+        self.assertIn("✓", verdict(steady, steady))
+        self.assertIn("до роутера", verdict(lost, lost))
+        self.assertIn("провайдера", verdict(steady, lost))
+        self.assertIn("перезагрузите", verdict(steady, [None] * 50))
+        self.assertIn("кабель", verdict([None], [None]))
+        self.assertIn("на ping не отвечает", verdict([None] * 50, lost))
+        self.assertIn("скачет", verdict([1, 90] * 25, steady))
+        self.assertIn("канал", verdict(steady, [10, 90] * 25))
+
+
+class BonusWindowTests(unittest.TestCase):
+    setUp = Version19Tests.setUp
+    open = Version19Tests.open
+    destroy = Version19Tests.destroy
+
+    def test_functions_are_found_and_open(self):
+        titles = [title for title, _ in self.app.functions()]
+        for title, _ in self.app.bonus_functions():
+            self.assertIn(title, titles)
+        self.app.show_eaters()
+        self.app.show_uploaders()
+        self.app.show_weekend()
+        with mock.patch.object(bonus_ui.simpledialog, "askstring",
+                               return_value="100"):
+            self.app.ask_converter()
+        self.app.show_qr("https://example.com")
+        self.assertTrue(self.app.qr_window.winfo_exists())
+        with mock.patch.object(bonus_ui.messagebox, "showerror") as error:
+            self.app.show_qr("x" * 1000)
+        error.assert_called_once()
+
+    def test_stability_measurement(self):
+        adapters = [{"ip": "192.168.0.2", "gateway": "192.168.0.1",
+                     "total": 1}]
+        with mock.patch.object(main.winnet, "adapters",
+                               return_value=adapters), \
+                mock.patch.object(main.winnet, "ping", return_value=7):
+            found = bonus_ui.measure_stability(3, 0)
+        self.assertEqual(found, ([7, 7, 7], [7, 7, 7]))
+        with mock.patch.object(main.winnet, "adapters", return_value=[]):
+            self.assertRaises(OSError, bonus_ui.measure_stability, 1, 0)
+
+    def test_all_done_waits_for_a_paused_download(self):
+        self.app.monitor.alive = lambda: True
+        self.app.wait_all_done("off")
+        self.app.flows = {"a.exe": (0, 500 * 1024)}
+        for _ in range(10):
+            self.app.all_done_step(1.0)
+        self.app.store.data["pause"] = {"a.exe": 2 ** 32}
+        self.app.flows = {}
+        for _ in range(60):
+            self.app.all_done_step(1.0)
+        self.assertIsNotNone(self.app.all_done)
+        self.assertIsNone(self.app.power)
+        self.app.store.data["pause"] = {}
+        for _ in range(60):
+            self.app.all_done_step(1.0)
+        self.assertIsNone(self.app.all_done)
+        self.assertEqual(self.app.power[0], "off")
+
+    def test_lifting_pauses_ends_the_focus(self):
+        for action in (self.app.lift_pauses, self.app.unblock_all):
+            self.app.store.data["focus"] = {"until": 2 ** 32, "paused": {}}
+            self.app.store.data["blocked"] = {"a.exe": [self.program]}
+            self.app.store.data["pause"] = {"a.exe": 2 ** 32}
+            with mock.patch.object(main.messagebox, "askyesno",
+                                   return_value=True):
+                action()
+            self.assertNotIn("focus", self.app.store.data)
+        self.app.store.data["focus"] = {"until": 2 ** 32, "paused": {}}
+        with mock.patch.object(main.messagebox, "showinfo") as info:
+            self.app.lift_pauses()
+        info.assert_not_called()
+        self.assertNotIn("focus", self.app.store.data)
 
 
 if __name__ == "__main__":
