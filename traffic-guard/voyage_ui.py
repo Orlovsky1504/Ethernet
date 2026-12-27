@@ -12,7 +12,7 @@ SHARE_LOOK = 500  # ms between two looks at the download counter
 class Voyage:
     """Part of App; comes first in its bases."""
 
-    share = share_window = limits_window = None
+    share = share_window = suggest_window = None
 
     # ----- delay to regions --------------------------------------------------
     def check_regions(self):
@@ -60,17 +60,17 @@ class Voyage:
                 f"дней из последних {voyage.SUGGEST_DAYS} и тратящие обычно от "
                 f"{voyage.SUGGEST_MIN_MB} МБ в день.")
             return
-        if self.limits_window and self.limits_window.winfo_exists():
-            self.limits_window.destroy()
+        if self.suggest_window and self.suggest_window.winfo_exists():
+            self.suggest_window.destroy()
         px = self.theme.px
-        self.limits_window, box = self.tool_window("Подобрать лимиты", 620, 480)
+        self.suggest_window, box = self.tool_window("Подобрать лимиты", 620, 480)
         ttk.Label(box, style="Muted.TLabel", justify="left", wraplength=px(580),
                   text=("Лимит — в полтора раза больше обычного дня. Он только "
                         "предупреждает; блокировку можно включить в таблице.")
                   ).pack(anchor="w", pady=(px(4), px(10)))
         rows = []
         for name, mb, usual in found:
-            chosen = tk.BooleanVar(master=self.limits_window, value=True)
+            chosen = tk.BooleanVar(master=self.suggest_window, value=True)
             ttk.Checkbutton(
                 box, variable=chosen,
                 text=f"{name}: {mb} МБ в день (обычно {core.human(usual)})"
@@ -92,8 +92,8 @@ class Voyage:
                 set_now.append(f"{name} {mb} МБ")
         if set_now:
             self.log_event("Поставлены дневные лимиты: " + ", ".join(set_now))
-        if self.limits_window and self.limits_window.winfo_exists():
-            self.limits_window.destroy()
+        if self.suggest_window and self.suggest_window.winfo_exists():
+            self.suggest_window.destroy()
         self.refresh()
 
     # ----- history from CSV --------------------------------------------------

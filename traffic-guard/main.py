@@ -49,6 +49,7 @@ from outlook_ui import Outlook
 from plus import Plus
 from polish import Polish
 from priority import Priority
+from pulse_ui import Pulse
 from radar_ui import Radar
 from smart_ui import Smart
 from stars_ui import Stars
@@ -74,7 +75,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
+class App(Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
           Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features,
           Polish, More, Dashboard, Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
@@ -137,6 +138,7 @@ class App(Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
         self.init_beacon()
         self.init_compass()
         self.init_stars()
+        self.init_pulse()
         self.init_tray()
         root.report_callback_exception = self.report_error
         self.save_failed = False
@@ -593,6 +595,7 @@ class App(Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
             self.beacon_step,
             self.compass_step,
             self.stars_step,
+            self.pulse_step,
             self.tray_step,
         ]
         for step in steps:

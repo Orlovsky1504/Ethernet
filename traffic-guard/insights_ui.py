@@ -15,7 +15,6 @@ import overview
 from widgets import TopChart
 
 DOWNLOAD_PERIOD = 600              # seconds in which the download is summed
-DOWNLOAD_HEAVY = 1024 ** 3         # bytes of one program in that period
 DOWNLOAD_QUIET = 3600              # no second warning about it for so long
 CATEGORIES = (core.CLOUD, core.GAMES, core.TORRENT, core.UPDATER)
 MAX_TARIFF = 100_000               # Mbit/s
@@ -214,7 +213,7 @@ class Insights:
                     name, float("-inf")) < DOWNLOAD_QUIET:
                 continue
             total = sum(item.get(name, 0) for _, item in self.downloads)
-            if total >= DOWNLOAD_HEAVY:
+            if total >= self.download_threshold_mb() * 1024 * 1024:
                 self.download_alerted[name] = now
                 self.alert("Большая загрузка", f"{name} скачал "
                            f"{core.human(total)} за последние "
