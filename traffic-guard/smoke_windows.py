@@ -19,6 +19,7 @@ import assist
 import bonus
 import bonus_ui
 import core
+import guard
 import kit
 import main
 import outlook
@@ -80,6 +81,15 @@ with socket.create_server(("127.0.0.1", 0)) as server, \
     port = str(server.getsockname()[1])
     check(any(c[0] == "TCP" and c[2].endswith(":" + port) and c[4] == os.getpid()
               for c in winnet.connections()), "netstat connections of a program")
+
+try:  # a server edition may lack the key: then the theme is simply kept
+    step(f"theme of Windows: light={winnet.apps_use_light()}")
+except OSError as error:
+    step(f"theme of Windows is not set here ({error})")
+check(isinstance(winnet.idle_seconds(), float), "time without input")
+ports = guard.scan_ports(found[0]["gateway"])
+check(set(ports) <= set(guard.ROUTER_PORTS),
+      f"service ports of the gateway {ports}")
 
 monitor = TrafficMonitor()
 monitor.start()

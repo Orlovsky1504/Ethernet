@@ -61,7 +61,7 @@ def daily_allowance(store, day=None):
     if not rule["mb"]:
         return None
     day = day or core.today()
-    before = store.month_used(day) - sum(store.totals(day))
+    before = max(store.month_used(day) - sum(store.totals(day)), 0)
     quota = store.month_quota(day) * 1024 * 1024
     return max(quota - before, 0) // days_left(rule["day"], day)
 

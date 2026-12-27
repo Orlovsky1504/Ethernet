@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.30.0"
+VERSION = "1.31.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 NAMELESS = "(без имени)"  # a program saved under an empty name
@@ -153,7 +153,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "online_alert", "wol", "later", "unusual_alert", "unusual_done",
          "device_watch", "speed_daily", "speed_day", "recent",
          "last_adapter", "budget", "solo", "game", "game_opts",
-         "game_custom", "game_excluded", "game_sessions")
+         "game_custom", "game_excluded", "game_sessions",
+         "carry", "lag_ms", "away_mb", "theme_auto")
 
 
 def _count(value, high=2 ** 63):
@@ -369,6 +370,16 @@ def clean_state(loaded):
         data["solo"] = {"name": solo["name"], "until": solo["until"], "paused": {
             n: t for n, t in solo["paused"].items() if _count(t)}}
     _clean_games(loaded, data, section)
+    carry = loaded.get("carry")
+    if (isinstance(carry, dict) and type(carry.get("bytes")) is int
+            and abs(carry["bytes"]) < 2 ** 63 and _is_date(carry.get("start"))):
+        data["carry"] = {"bytes": carry["bytes"], "start": carry["start"]}
+    lag = loaded.get("lag_ms")
+    if _count(lag, 2000) and lag >= 20:
+        data["lag_ms"] = lag
+    away = loaded.get("away_mb")
+    if _count(away, MAX_LIMIT_MB) and away:
+        data["away_mb"] = away
     budget = loaded.get("budget")
     if (isinstance(budget, dict) and _count(budget.get("mb"), MAX_LIMIT_MB)
             and budget["mb"] and _count(budget.get("used"))):
@@ -438,7 +449,7 @@ def clean_state(loaded):
         data["nla_before"] = loaded["nla_before"]
     if isinstance(loaded.get("ui"), dict):
         data["ui"] = _layout(loaded["ui"])
-    for key in ("autostart", "watch", "auto_limit", "notify_new",
+    for key in ("theme_auto", "autostart", "watch", "auto_limit", "notify_new",
                 "speed_bits", "upload_alert", "quiet", "daily_digest", "day_norm",
                 "cover_all", "compact", "on_top", "saver", "skip_lan",
                 "auto_update", "download_alert", "weekly", "online_alert",
@@ -655,11 +666,36 @@ class Store:
         """{"mb": limit or 0, "day": first day of the billing month}."""
         return self.data.get("month_limit", {"mb": 0, "day": 1})
 
-    def month_used(self, day=None):
+    def month_recorded(self, day=None):
+        """Traffic of the billing month that this program has counted."""
         day = day or today()
         start = period_start(self.month()["day"], day)
         return sum(sum(self.totals(d)) for d in list(self.data["days"])
                    if start <= d <= day)
+
+    def carry(self, day=None):
+        """Bytes to add to the counted ones to match the operator."""
+        item = self.data.get("carry")
+        if (not item or not self.month()["mb"] or item["start"]
+                != period_start(self.month()["day"], day or today())):
+            return 0
+        return item["bytes"]
+
+    def month_used(self, day=None):
+        return max(self.month_recorded(day) + self.carry(day), 0)
+
+    def set_remaining(self, left, day=None):
+        """left: bytes the operator says are left of this billing month;
+        None removes the correction."""
+        day = day or today()
+        self._forget(MONTH)
+        if left is None:
+            self.data.pop("carry", None)
+            return
+        self.data["carry"] = {
+            "bytes": int(self.month_quota(day) * 1024 * 1024 - left
+                         - self.month_recorded(day)),
+            "start": period_start(self.month()["day"], day)}
 
     def set_month_limit(self, mb, start_day):
         self._forget(MONTH)
@@ -744,7 +780,8 @@ class Store:
         if days < FORECAST_DAYS:
             return None
         used = self.month_used(day)
-        pace = used / (days - 1 + share)
+        # The correction by the operator is no daily habit of this computer.
+        pace = self.month_recorded(day) / (days - 1 + share)
         # No period is longer than 31 days, so 32 days on is in the next one.
         following = period_start(
             rule["day"],

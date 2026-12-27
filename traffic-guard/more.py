@@ -161,7 +161,7 @@ class More:
 
     def set_note(self, name, text):
         notes = self.store.data.setdefault("notes", {})
-        text = " ".join(text.split())[:core.NOTE_LENGTH]
+        text = core.printable(" ".join(text.split())[:core.NOTE_LENGTH])
         if text:
             notes[name] = text
         else:

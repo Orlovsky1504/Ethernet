@@ -514,6 +514,15 @@ def set_update_limit(kb):
     _set_do(UPDATE_LIMIT, kb)
 
 
+def apps_use_light():
+    """True if Windows shows programs in the light theme."""
+    import winreg
+    with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows"
+            r"\CurrentVersion\Themes\Personalize") as key:
+        return bool(winreg.QueryValueEx(key, "AppsUseLightTheme")[0])
+
+
 def foreground_name():
     """Lower case exe name of the program in the front window, or None."""
     user = system_dll("user32")

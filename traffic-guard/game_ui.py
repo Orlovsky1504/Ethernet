@@ -691,9 +691,14 @@ class Game:
                 master=switches, value=opts[key])
             ttk.Checkbutton(
                 switches, text=text, variable=chosen,
-                command=lambda k=key, v=chosen: self.set_game_option(k, v.get())
+                command=lambda k=key, v=chosen: self.set_game_option(k, v.get()),
+                style="Game.TCheckbutton"
             ).grid(row=number // 2, column=number % 2, sticky="w",
                    padx=(0, px(16)), pady=px(0 if dense else 2))
+        # Long texts wrap to two columns instead of leaving the window.
+        switches.columnconfigure((0, 1), weight=1, uniform="switch")
+        switches.bind("<Configure>", lambda event: ttk.Style(self.root).configure(
+            "Game.TCheckbutton", wraplength=max(event.width // 2 - px(44), 1)))
         widgets["break"] = ttk.Button(switches, command=self.ask_break)
         widgets["day"] = ttk.Button(switches, command=self.ask_day_limit)
         for column, key in enumerate(("break", "day")):

@@ -30,6 +30,7 @@ from etw import TrafficMonitor
 from extras import Extras
 from features import Features
 from game_ui import Game
+from guard_ui import Guard
 from handy import Handy
 from helpers_ui import Helpers
 from home_ui import Home
@@ -63,7 +64,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
+class App(Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
@@ -117,6 +118,7 @@ class App(Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, 
         self.init_radar()
         self.init_outlook()
         self.init_game()
+        self.init_guard()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -262,6 +264,8 @@ class App(Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, 
         self.search_entry.focus_set()
 
     def toggle_theme(self):
+        # A theme chosen by hand wins over that of Windows.
+        self.store.data.pop("theme_auto", None)
         self.store.data["theme"] = "light" if self.theme.name == "dark" else "dark"
         self.remember_ui()  # or the new table gets the widths of long ago
         self.save()
@@ -270,8 +274,12 @@ class App(Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, 
 
     def heading(self, frame, title, subtitle):
         ttk.Label(frame, text=title, style="Title.TLabel").pack(anchor="w")
-        ttk.Label(frame, text=subtitle, style="Muted.TLabel").pack(
-            anchor="w", pady=(0, self.theme.px(12)))
+        hint = ttk.Label(frame, text=subtitle, style="Muted.TLabel",
+                         justify="left")
+        hint.pack(anchor="w", fill="x", pady=(0, self.theme.px(12)))
+        # A narrow window or large fonts wrap it instead of cutting it off.
+        hint.bind("<Configure>", lambda event:
+                  event.widget.config(wraplength=event.width))
 
     def build_traffic(self, frame):
         px = self.theme.px
@@ -527,6 +535,7 @@ class App(Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, 
             self.online_step,
             self.norm_step,
             self.digest_step,
+            self.guard_step,
         ]
         for step in steps:
             try:
@@ -1549,6 +1558,7 @@ class App(Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, 
         button(row, "Гостевая сеть: пароль и QR…", self.ask_guest)
         button(row, "QR из ссылки или текста…", self.ask_qr)
         button(row, "Файл на телефон…", self.send_file)
+        button(row, "Что открыто на роутере", self.check_router)
 
         self.show_route_group(self.route_group)
 
@@ -1609,6 +1619,9 @@ class App(Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, 
             else "Отключить раздачу обновлений Windows")
 
     def say(self, text):
+        # Kept and written again with every new window: a character that Tk
+        # cannot show would leave that window half built.
+        text = core.printable(text)
         self.log_lines.append(text)
         del self.log_lines[:-500]
         self.write_log(text)
