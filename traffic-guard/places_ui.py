@@ -110,7 +110,9 @@ class Places:
             return
         reason = self.hold_reason()
         if not reason:
-            if self.net_name is not None:  # not known yet: change nothing
+            # Not known yet: change nothing, unless no network is metered
+            # and so its name could not be a reason (the battery was).
+            if self.net_name is not None or not data.get("metered"):
                 self.lift_metered()
             return
         made = data.setdefault("metered_paused", {})

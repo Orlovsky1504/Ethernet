@@ -152,7 +152,11 @@ class Helpers:
                 or now < self.speed_next or self.busy
                 # A test in the middle of a game or a call would spoil it.
                 or data.get("focus") or self.priority_active()
-                or self.used_up()):
+                or self.used_up()
+                # Mobile traffic is not spent without being asked. Until the
+                # network is known it may be a metered one.
+                or (data.get("metered") and (self.net_name is None
+                    or self.is_metered(self.net_name)))):
             return
         self.speed_next = now + TEST_RETRY
 

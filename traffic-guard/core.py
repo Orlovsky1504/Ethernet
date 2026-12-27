@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.33.0"
+VERSION = "1.34.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 NAMELESS = "(без имени)"  # a program saved under an empty name
@@ -158,7 +158,9 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "net_usage", "metered", "metered_paused", "metered_warned",
          "metered_month", "metered_month_warned", "battery_saver",
          "weak_signal_alert", "open_network_alert", "mini_alpha",
-         "hotspot_told")
+         "hotspot_told", "zoom", "mini_on_minimize", "silent_alerts",
+         "seen_version")
+ZOOMS = (90, 100, 115, 130, 150)  # per cent, the size of the interface
 MINI_ALPHAS = (100, 93, 80, 60)  # per cent the mini window is opaque
 
 
@@ -473,7 +475,8 @@ def clean_state(loaded):
                 "cover_all", "compact", "on_top", "saver", "skip_lan",
                 "auto_update", "download_alert", "weekly", "online_alert",
                 "unusual_alert", "device_watch", "speed_daily",
-                "battery_saver", "weak_signal_alert", "open_network_alert"):
+                "battery_saver", "weak_signal_alert", "open_network_alert",
+                "mini_on_minimize", "silent_alerts"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
     for key, keep in (("speed_tests", _speed_test), ("outages", _outage),
@@ -497,6 +500,11 @@ def clean_state(loaded):
     alpha = loaded.get("mini_alpha")
     if _count(alpha, 100) and alpha in MINI_ALPHAS:
         data["mini_alpha"] = alpha
+    zoom = loaded.get("zoom")
+    if _count(zoom) and zoom in ZOOMS:
+        data["zoom"] = zoom
+    if isinstance(loaded.get("seen_version"), str):
+        data["seen_version"] = loaded["seen_version"][:NOTE_LENGTH]
     if loaded.get("theme") in ("dark", "light"):
         data["theme"] = loaded["theme"]
     for key in ("p2p_before", "do_before"):

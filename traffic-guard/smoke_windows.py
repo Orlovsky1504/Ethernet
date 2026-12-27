@@ -461,6 +461,30 @@ with tempfile.TemporaryDirectory() as folder:
         app.show_page("history")
         root.update()
         check(not errors, f"tools of 1.20 ({errors})")
+        # 1.34: what needs a real window manager.
+        app.set_zoom(130)
+        root.update()
+        app.set_zoom(100)
+        root.update()
+        check(not errors, f"the size of the interface ({errors})")
+
+        def wait_for(condition):
+            end = time.monotonic() + 10
+            while not condition() and time.monotonic() < end:
+                root.update()
+                time.sleep(0.05)
+            return condition()
+
+        app.store.data["mini_on_minimize"] = True
+        root.iconify()
+        check(wait_for(lambda: app.mini is not None),
+              "a minimized window becomes the mini one")
+        open(app.show_request_path(), "w").close()  # as a second start does
+        check(wait_for(lambda: app.mini is None and root.state() != "iconic"
+                       and root.state() != "withdrawn"),
+              "a second start brings the window back")
+        app.store.data["mini_on_minimize"] = False
+        check(not errors, f"tools of 1.34 ({errors})")
         with socket.socket() as server:
             server.bind(("127.0.0.1", 0))
             server.listen()

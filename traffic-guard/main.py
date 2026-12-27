@@ -29,6 +29,8 @@ from dashboard import Dashboard, ctrl_keys
 from etw import TrafficMonitor
 from extras import Extras
 from features import Features
+import finishing
+from finishing_ui import Finishing
 from game_ui import Game
 from guard_ui import Guard
 from mobile_ui import Mobile
@@ -66,7 +68,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
+class App(Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
@@ -123,6 +125,7 @@ class App(Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Ext
         self.init_guard()
         self.init_places()
         self.init_mobile()
+        self.init_finishing()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -185,7 +188,8 @@ class App(Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Ext
                 child.destroy()
         self.mini = self.menu = self.details = None
         self.hide_hint()
-        self.theme = Theme(self.root, self.store.data.get("theme", "dark"))
+        self.theme = Theme(self.root, self.store.data.get("theme", "dark"),
+                           self.store.data.get("zoom", 100))
         px = self.theme.px
         side = ttk.Frame(self.root, style="Side.TFrame", padding=px(12))
         side.pack(side="left", fill="y")
@@ -541,6 +545,7 @@ class App(Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Ext
             self.norm_step,
             self.digest_step,
             self.guard_step,
+            self.show_request_step,
         ]
         for step in steps:
             try:
@@ -759,8 +764,10 @@ class App(Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Ext
             share = share_of_day = 100 * (sent + received) / (mb * 1024 * 1024)
             color = ("danger" if share >= 100 else
                      "warn" if share >= 80 else "text")
-            self.cards["limit"].show(f"{share:.0f}%", f"из {core.human(mb * 1024 * 1024)}",
-                                     self.theme.c[color])
+            self.cards["limit"].show(
+                f"{share:.0f}%", f"из {core.human(mb * 1024 * 1024)}"
+                + self.limit_pace_line(mb * 1024 * 1024, sent + received),
+                self.theme.c[color])
         else:
             self.cards["limit"].show("—", "задать лимит")
         month = self.store.month()
@@ -1417,7 +1424,8 @@ class App(Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Ext
         self.log_event(f"{title}: {text}")
         if self.quiet_now():
             return
-        self.root.bell()
+        if not self.store.data.get("silent_alerts"):
+            self.root.bell()
         if not (self.notice and self.notice.winfo_exists()):
             self.notice = Notice(self.root, self.theme)
         self.notice.add(title, text)
@@ -2022,6 +2030,11 @@ def main():
     mutex = kernel32.CreateMutexW(None, False, "Global\\TrafficGuard")
     # 183: already exists; 5: it belongs to another administrator.
     if ctypes.get_last_error() in (183, 5):
+        if "--minimized" not in sys.argv:
+            # The new process may take the foreground: it passes that on.
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)
+            if finishing.ask_to_show(os.path.dirname(DATA)):
+                return
         ctypes.windll.user32.MessageBoxW(None, "TrafficGuard уже запущен.", "TrafficGuard", 0)
         return
     try:  # crisp text on scaled screens; must precede the first window
@@ -2029,9 +2042,11 @@ def main():
     except (OSError, AttributeError):
         pass
     root = tk.Tk()
-    App(root)
+    app = App(root)
     if "--minimized" in sys.argv:
         root.iconify()
+    else:
+        app.announce_version()
     root.mainloop()
     del mutex
 

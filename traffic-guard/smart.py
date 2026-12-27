@@ -81,8 +81,27 @@ def parse_pause(text, now=None):
     return minutes if 1 <= minutes <= 24 * 60 else None
 
 
+_EN = "`qwertyuiop[]asdfghjkl;'zxcvbnm,."
+_RU = "ёйцукенгшщзхъфывапролджэячсмитьбю"
+LAYOUTS = (str.maketrans(_EN, _RU), str.maketrans(_RU, _EN))
+
+
+def _plain(text):
+    return text.casefold().replace("ё", "е")
+
+
 def search(titles, query):
-    """Indexes of the titles that contain every word of the query."""
-    words = (query or "").casefold().split()
-    return [i for i, title in enumerate(titles)
-            if all(word in title.casefold() for word in words)]
+    """Indexes of the titles that contain every word of the query.
+
+    "е" also finds "ё". A query that finds nothing is read once more as typed
+    with the other keyboard layout: "kbvbn" is "лимит".
+    """
+    query = (query or "").lower()
+    plain = [_plain(title) for title in titles]
+    for text in (query, *(query.translate(table) for table in LAYOUTS)):
+        words = _plain(text).split()
+        found = [i for i, title in enumerate(plain)
+                 if all(word in title for word in words)]
+        if found:
+            return found
+    return []
