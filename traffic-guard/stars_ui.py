@@ -6,6 +6,7 @@ from tkinter import messagebox, ttk
 
 import compass
 import core
+import dashboard
 import stars
 import tools
 
@@ -219,7 +220,7 @@ class Stars:
         ttk.Button(bar, text="★ В избранное или убрать (Ctrl+D)",
                    command=self.star_chosen).pack(side="left")
         for widget in (self.palette_entry, self.palette_list):
-            for key in ("<Control-d>", "<Control-Cyrillic_ve>"):
+            for key in dashboard.ctrl_keys("d", "ve"):
                 widget.bind(key, lambda _: self.star_chosen() or "break")
 
     def fill_palette(self):
@@ -272,7 +273,7 @@ class Stars:
     # ----- menu and the search among all functions ----------------------------
     def bind_hotkeys(self):
         super().bind_hotkeys()
-        for key in ("<Control-h>", "<Control-Cyrillic_er>"):
+        for key in dashboard.ctrl_keys("h", "er"):
             self.root.bind(key, lambda _: self.show_overview())
 
     def stars_functions(self):

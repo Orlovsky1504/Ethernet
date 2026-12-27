@@ -35,6 +35,7 @@ import core
 import layout
 import guard
 import outlook
+import pulse
 import helpers
 import home
 import qr
@@ -6131,6 +6132,102 @@ class Version39Tests(unittest.TestCase):
         self.assertEqual(clean.get("category_limits"), {})
         self.assertEqual(clean.get("favorites"), ["a"])
         self.assertNotIn("warn_percent", clean)
+
+
+class RecentTests(unittest.TestCase):
+    def test_minutes_are_summed_and_the_largest_comes_first(self):
+        recent = pulse.Recent()
+        recent.add({"a.exe": (1, 2)}, 0)
+        recent.add({"a.exe": (3, 4), "b.exe": (0, 100)}, 70)
+        self.assertEqual(recent.rows(5, 70),
+                         [("b.exe", 0, 100), ("a.exe", 4, 6)])
+        self.assertEqual(recent.rows(1, 70),
+                         [("b.exe", 0, 100), ("a.exe", 3, 4)])
+        self.assertEqual(recent.series(3, 70), [0, 3, 107])
+        self.assertEqual(recent.series(3, 70, "a.exe"), [0, 3, 7])
+
+    def test_only_an_hour_is_kept(self):
+        recent = pulse.Recent()
+        for minute in range(200):
+            recent.add({"a.exe": (0, 1)}, minute * 60)
+        self.assertEqual(len(recent.minutes), pulse.KEPT)
+        recent.add({}, 1000 * 60)  # silence empties it too
+        self.assertEqual(recent.rows(pulse.KEPT, 1000 * 60), [])
+
+    def test_text_and_line(self):
+        recent = pulse.Recent()
+        self.assertIsNone(pulse.hour_line(recent, 0))
+        recent.add({"a.exe": (0, 2048), "idle.exe": (0, 0)}, 0)
+        self.assertIn("a.exe", pulse.hour_line(recent, 0))
+        text = pulse.lines(recent.rows(5, 0), "5 минут")
+        self.assertEqual(len(text), 3)
+        self.assertNotIn("idle.exe", " ".join(text))
+
+    def test_threshold_is_cleaned(self):
+        self.assertEqual(core.clean_state({"download_mb": 300})["download_mb"],
+                         300)
+        for bad in (0, -1, "5", True, 10 ** 12):
+            self.assertNotIn("download_mb",
+                             core.clean_state({"download_mb": bad}))
+
+
+class Version40WindowTests(unittest.TestCase):
+    """The window of the last hour and the fixes of 1.40."""
+
+    setUp = Version39Tests.setUp
+    destroy = Version39Tests.destroy
+
+    def test_window_lists_programs_and_copies_them(self):
+        app = self.app
+        app.flows = {"a.exe": (1024, 5 * 1024 * 1024)}
+        app.pulse_step()
+        app.show_pulse()
+        app.root.update()
+        self.assertEqual(app.pulse_table.get_children(), ("a.exe",))
+        app.pulse_table.selection_set("a.exe")
+        app.root.update()
+        self.assertIn("a.exe", app.pulse_title.cget("text"))
+        app.copy_pulse()
+        self.assertIn("a.exe", app.root.clipboard_get())
+        for minutes, _ in pulse.PERIODS:
+            app.set_pulse(minutes)
+        app.pulse_window.destroy()
+        app.pulse_step()  # a closed window is left alone
+
+    def test_large_download_uses_the_chosen_size(self):
+        app = self.app
+        app.alert = mock.Mock()
+        app.store.data.update(download_alert=True, download_mb=100)
+        app.flows = {"a.exe": (0, 99 * 1024 * 1024)}
+        app.big_download_step(now=0)
+        app.alert.assert_not_called()
+        app.flows = {"a.exe": (0, 2 * 1024 * 1024)}
+        app.big_download_step(now=1)
+        app.alert.assert_called_once()
+
+    def test_zero_switches_the_warning_off(self):
+        app = self.app
+        app.ask_mb = lambda *a: 0
+        app.store.data["download_alert"] = True
+        app.ask_download_threshold()
+        self.assertFalse(app.store.data["download_alert"])
+
+    def test_two_windows_of_limits_do_not_disturb_each_other(self):
+        app = self.app
+        for back in range(1, 5):
+            app.store.add("a.exe", 0, 500 * 1024 * 1024, day=(
+                datetime.date.today()
+                - datetime.timedelta(days=back)).isoformat())
+        app.show_suggested_limits()
+        app.show_limits()
+        app.root.update()
+        app.compass_step()
+        self.assertTrue(app.suggest_window.winfo_exists())
+        self.assertTrue(app.limits_window.winfo_exists())
+
+    def test_shortcuts_with_caps_lock(self):
+        for key in ("<Control-H>", "<Control-U>"):
+            self.assertTrue(self.app.root.bind(key), key)
 
 
 if __name__ == "__main__":

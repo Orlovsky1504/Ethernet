@@ -577,8 +577,8 @@ with tempfile.TemporaryDirectory() as folder:
             (datetime.date.today() - datetime.timedelta(days=back)).isoformat():
             {"tg smoke.exe": [0, 500 * 1024 * 1024]} for back in (1, 2, 3)})
         app.show_suggested_limits()
-        check(app.limits_window.winfo_exists(), "limits are suggested")
-        app.limits_window.destroy()
+        check(app.suggest_window.winfo_exists(), "limits are suggested")
+        app.suggest_window.destroy()
         app.show_page("route")
         app.show_route_group("Дом и сеть")
         root.update()
@@ -736,6 +736,11 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         app.set_category_limit(core.CLOUD, 0, False)
         app.toggle_favorite("Обзор: всё важное на одном экране")
         app.set_metered(network, False)
+        app.flows = {"onedrive.exe": (1024, 4096)}
+        app.pulse_step()
+        app.show_pulse()
+        root.update()
+        check(app.pulse_table.exists("onedrive.exe"), "the last hour of 1.40")
     finally:
         app.unblock("onedrive.exe")
         app.stop_tick()
