@@ -639,6 +639,9 @@ class Game:
     # ----- the page -------------------------------------------------------------
     def build_games(self, frame):
         px, dense = self.theme.px, self.theme.dense
+        # A large size of the interface on a laptop screen: scrolls, or the
+        # switches at the bottom would be cut off.
+        frame = layout.scrollable(frame, self.theme.c["bg"])
         self.heading(frame, "Игровой режим",
                      "Убирает фоновые загрузки, следит за пингом и показывает, "
                      "кто мешает. Ctrl+G — включить или выключить.")

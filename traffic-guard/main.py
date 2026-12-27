@@ -27,6 +27,7 @@ from beacon_ui import Beacon
 from bonus_ui import Bonus
 from care_ui import Care
 from comfort import Comfort
+from compass_ui import Compass
 from daily_ui import Daily
 from dashboard import Dashboard, ctrl_keys
 from etw import TrafficMonitor
@@ -71,7 +72,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
+class App(Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
@@ -131,6 +132,7 @@ class App(Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox
         self.init_finishing()
         self.init_atlas()
         self.init_beacon()
+        self.init_compass()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -218,11 +220,14 @@ class App(Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox
             self.nav[key].pack(fill="x", pady=px(1 if dense else 2))
             self.pages[key] = ttk.Frame(body)
             make(self.pages[key])
+        find = None
         if not dense:  # on a small screen: Ctrl+P and the settings menu
-            ttk.Button(side, style="Nav.TButton", text="⌕ Найти функцию",
-                       command=self.show_palette).pack(fill="x", pady=px(2))
+            find = ttk.Button(side, style="Nav.TButton", text="⌕ Найти функцию",
+                              command=self.show_palette)
+            find.pack(fill="x", pady=px(2))
         for text, command in (("☰ Журнал", self.show_journal),
                               ("⚑ Правила", self.show_rules),
+                              ("▤ Лимиты", self.show_limits),
                               ("◔ Период", self.show_budget),
                               ("◷ Замер", self.show_meter)):
             ttk.Button(side, style="Nav.TButton", text=text,
@@ -248,6 +253,9 @@ class App(Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox
         if not dense:
             self.notify_button.pack(side="bottom", fill="x")
         self.update_notify_button()
+        if find:
+            side.bind("<Configure>",
+                      lambda event: self.fit_side(side, find, event.height))
         if chosen:  # a change of the theme keeps the chosen program
             self.refresh()
             if self.tree.exists(chosen[0]):
@@ -259,6 +267,18 @@ class App(Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox
                 winnet.dark_title_bar(self.root.winfo_id(), self.theme.name == "dark")
             except (OSError, AttributeError):
                 pass  # cosmetic only
+
+    def fit_side(self, side, find, height):
+        """In a low window the search button gives its place to the others
+        (Ctrl+P stays): or the last button of the column would vanish."""
+        own = find.winfo_reqheight() + 2 * self.theme.px(2)
+        shown = bool(find.winfo_manager())
+        fits = side.winfo_reqheight() + (0 if shown else own) <= height
+        if shown and not fits:
+            find.pack_forget()
+        elif fits and not shown:
+            find.pack(fill="x", pady=self.theme.px(2),
+                      after=self.nav["games"])
 
     def show_page(self, key):
         self.page = key
@@ -349,12 +369,13 @@ class App(Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox
                 ("Пауза ▾", "TButton", self.pause_menu)):
             button = ttk.Button(actions, text=text, style=style, command=command,
                                 state="disabled", width=0)
-            button.pack(side="left", padx=(0, px(6)))
             self.actions.append(button)
         self.details_button = ttk.Button(
             actions, text="Подробнее", command=self.show_details,
             state="disabled", width=0)
-        self.details_button.pack(side="left")
+        # Wraps: at a large size the last button left the window.
+        layout.fit_row(actions, [*self.actions, self.details_button],
+                       gap=px(6))
 
         holder = self.table_holder = ttk.Frame(frame, style="Card.TFrame")
         holder.pack(fill="both", expand=True)
@@ -564,6 +585,7 @@ class App(Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox
             self.guard_step,
             self.show_request_step,
             self.beacon_step,
+            self.compass_step,
         ]
         for step in steps:
             try:

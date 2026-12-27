@@ -33,6 +33,9 @@ def rules_of(data, name):
     if rule:
         found.append(f"лимит {rule['mb']} МБ"
                      + (" с блокировкой" if rule["block"] else ""))
+    mb = data.get("app_period_limits", {}).get(name)
+    if mb:
+        found.append(f"лимит за период {mb} МБ")
     window = data.get("schedules", {}).get(name)
     if window:
         days = tools.days_text(data.get("schedule_days", {}).get(name))
@@ -64,7 +67,7 @@ def ruled_programs(data):
     names = set(data["blocked"]) | set(data["limits"])
     for key in ("allow", "pause", "schedules", "auto_rules", "pinned",
                 "watched_apps", "hidden", "notes", "upload_caps",
-                "later"):
+                "later", "app_period_limits"):
         names.update(data.get(key, {}))
     if data.get("priority"):
         names.add(data["priority"]["name"])

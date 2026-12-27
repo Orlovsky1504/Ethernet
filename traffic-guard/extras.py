@@ -427,11 +427,13 @@ class Extras:
                     "metered", "metered_month", "battery_saver",
                     "weak_signal_alert", "open_network_alert", "mini_alpha",
                     "mini_on_minimize", "silent_alerts", "title_speed",
-                    "week_limit"):
+                    "week_limit", "app_period_limits", "period_report"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
         if "week_limit" in settings:
             data.pop("week_warned", None)
+        if "app_period_limits" in settings:
+            data.pop("app_period_warned", None)
         self.monitor.skip_lan = bool(data.get("skip_lan"))
         if data.get("milestone_mb") != step:
             # What is used already is not news, the same as when typed.

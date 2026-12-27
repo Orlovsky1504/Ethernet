@@ -184,6 +184,7 @@ def forget_program(data, name):
     # The count starts from zero, so the limit must be able to act again.
     data.get("alerted", {}).pop(name, None)
     data.get("warned", {}).pop(name, None)
+    data.get("app_period_warned", {}).pop(name, None)
     data.pop("milestone_done", None)
 
 
@@ -193,6 +194,6 @@ def clear_history(data):
     for key in ("hours", "warned", "norm_day", "archive", "milestone_done",
                 "unusual_done", "game_sessions", "net_usage",
                 "metered_warned", "metered_month_warned", "carry", "mark",
-                "week_warned"):
+                "week_warned", "app_period_warned"):
         data.pop(key, None)
     data["alerted"] = {}
