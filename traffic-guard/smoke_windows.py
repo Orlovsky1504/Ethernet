@@ -15,6 +15,7 @@ import urllib.request
 
 import assist
 import core
+import kit
 import main
 import outlook
 import speed
@@ -465,6 +466,23 @@ with tempfile.TemporaryDirectory() as folder:
         root.update()
         check(winnet.idle_seconds() >= 0 and not errors,
               f"tools of 1.25 ({errors})")
+        # 1.26: what the new tools read from a real Windows.
+        for start, mark in ((app.check_proxy, "прокси"),
+                            (app.support_info, "Сведения готовы")):
+            app.busy = False
+            app.log_lines.clear()
+            app.kit_windows = {}
+            start()
+            deadline = time.monotonic() + 90
+            while app.busy and time.monotonic() < deadline:
+                root.update()
+                time.sleep(0.05)
+            check(any(mark.lower() in line.lower() for line in app.log_lines),
+                  f"tools of 1.26 ({app.log_lines})")
+        report = app.kit_windows["Для техподдержки"]
+        report.destroy()
+        check(kit.hosts_lines(kit.read_hosts()), "hosts file is read")
+        check(not errors, f"tools of 1.26 ({errors})")
         app.store.export_csv(os.path.join(folder, "history.csv"))
         step("CSV export")
     finally:

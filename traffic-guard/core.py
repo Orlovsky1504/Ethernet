@@ -8,9 +8,10 @@ import os
 import shutil
 import time
 
-VERSION = "1.25.0"
+VERSION = "1.26.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
+NAMELESS = "(без имени)"  # a program saved under an empty name
 TOTAL = "*total*"  # key of the overall limit in "alerted"; no file has "*"
 MAX_LIMIT_MB = 10 ** 9
 MAX_PRICE = 10 ** 6  # of one gigabyte
@@ -97,15 +98,20 @@ def printable(name):
 
 def showable(state):
     """The state with every text safe for Tk, for the window: names saved
-    before 1.22, or edited by hand, may hold a lone surrogate. Paths of files
-    stay exact."""
+    before 1.22, or edited by hand, may hold a lone surrogate or be empty.
+    Paths of files stay exact."""
+    def named(key):
+        # For Tk "" is the root of a table: a program called so stopped it
+        # from updating. Renamed, not dropped: it may hold firewall rules.
+        return printable(key) or NAMELESS
+
     def clean(value):
         if isinstance(value, str):
             return printable(value)
         if isinstance(value, list):
             return [clean(v) for v in value]
         if isinstance(value, dict):
-            return {printable(k): clean(v) for k, v in value.items()}
+            return {named(k): clean(v) for k, v in value.items()}
         return value
 
     result = {}
@@ -115,10 +121,13 @@ def showable(state):
             continue
         merged = result[key] = {}
         for name, paths in value.items():
-            name = printable(name)
+            name = named(name)
             if name in merged:  # no path and so no firewall rule may be lost
                 paths = _texts(merged[name]) + _texts(paths)
             merged[name] = paths
+    for key in ("priority", "solo"):  # rules that name one program
+        if isinstance(result.get(key), dict) and result[key].get("name") == "":
+            result[key]["name"] = NAMELESS
     return result
 
 

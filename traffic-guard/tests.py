@@ -30,6 +30,8 @@ import radar
 import daily
 import dashboard
 import journal
+import kit
+import kit_ui
 import more
 import overview
 import plus
@@ -4105,6 +4107,149 @@ class OutlookWindowTests(unittest.TestCase):
         titles = [t for t, _ in self.app.functions()]
         for title, _ in self.app.outlook_functions():
             self.assertEqual(titles.count(title), 1, title)
+
+
+class KitTests(unittest.TestCase):
+    """1.26: subnets, file hashes, two days, streaks, proxy, hosts, support
+    facts and programs saved under an empty name."""
+
+    def store(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return core.Store(os.path.join(folder.name, "s.json"))
+
+    def test_subnet(self):
+        lines = kit.subnet_lines(kit.parse_subnet("192.168.1.10/24"))
+        self.assertIn("Сеть: 192.168.1.0/24", lines)
+        self.assertIn("Узлы: 192.168.1.1 – 192.168.1.254", lines)
+        self.assertIn("Всего узлов: 254", lines)
+        for text in ("10.0.0.1 255.0.0.0", " 10.0.0.1 / 8 "):
+            self.assertEqual(str(kit.parse_subnet(text)), "10.0.0.1/8", text)
+        self.assertIn("Всего узлов: 2", kit.subnet_lines(
+            kit.parse_subnet("10.0.0.0/31")))
+        self.assertIn("CGNAT", kit.subnet_lines(
+            kit.parse_subnet("100.70.1.1/10"))[-1])
+        self.assertIsNotNone(kit.parse_subnet("fe80::1/64"))
+        for bad in (None, "", "10.0.0.1", "10.0.0.300/24", "a/b", "1/2/3"):
+            self.assertIsNone(kit.parse_subnet(bad), bad)
+
+    def test_file_hash(self):
+        value = "ab" * 32
+        copied = f"{value.upper()}  Setup.exe\n{'cd' * 32}  other.zip\n"
+        self.assertIn("✓", kit.hash_lines("a", value, copied)[-1])
+        self.assertIn("✗", kit.hash_lines("a", "ef" * 32, copied)[-1])
+        self.assertIn("не с чем", kit.hash_lines("a", value, "ab" * 40)[-1])
+
+    def test_two_days(self):
+        day = "2026-07-10"
+        self.assertEqual(kit.parse_two_days("вчера сегодня", day),
+                         ("2026-07-09", "2026-07-10"))
+        self.assertEqual(kit.parse_two_days("05.07 и 01.07", day),
+                         ("2026-07-01", "2026-07-05"))
+        for bad in ("", "вчера", "1 2", "сегодня сегодня", "01.07-02.07 вчера"):
+            self.assertIsNone(kit.parse_two_days(bad, day), bad)
+        store = self.store()
+        store.add("a.exe", 0, 1000, day="2026-07-01")
+        store.add("b.exe", 0, 500, day="2026-07-01")
+        store.add("a.exe", 0, 5000, day="2026-07-05")
+        text = "\n".join(kit.compare_lines(store, "2026-07-01", "2026-07-05"))
+        self.assertIn("(+233%)", text)
+        self.assertLess(text.index("a.exe"), text.index("b.exe"))
+        self.assertEqual(len(kit.compare_lines(store, "2026-07-02",
+                                               "2026-07-03")), 1)
+
+    def test_streak(self):
+        store = self.store()
+        self.assertIn("Пока нет", kit.streak_lines(store, "2026-07-10")[0])
+        for number, mb in enumerate((1, 1, 9, 1, 1, 1), 1):
+            store.add("a.exe", 0, mb * 1024 * 1024, day=f"2026-07-0{number}")
+        store.set_total_limit(2)
+        lines = kit.streak_lines(store, "2026-07-10")
+        self.assertIn("Дней подряд в пределах: 3", lines)
+        self.assertIn("Лучшая серия: 3", lines)
+        self.assertIn("Всего в пределах: 5 из 6", lines)
+
+    def test_proxy(self):
+        self.assertEqual(kit.proxy_address("http://u:secret@host:3128"),
+                         ("host", 3128))
+        self.assertEqual(kit.proxy_address("host"), ("host", 80))
+        self.assertIsNone(kit.proxy_address("http://[::1"))
+        self.assertIsNone(kit.proxy_address("host:99999"))
+        self.assertIn("не задан", kit.proxy_lines({"no": "x"}, "", None)[0])
+        asked = []
+        lines = kit.proxy_lines(
+            {"http": "u:secret@h:1", "https": "h:1"}, "",
+            lambda *where: asked.append(where) or False)
+        self.assertEqual(asked, [("h", 1)])
+        self.assertNotIn("secret", "".join(lines))
+        self.assertIn("НЕ отвечает", lines[0])
+
+    def test_hosts(self):
+        text = ("# 1.2.3.4 comment\n127.0.0.1 localhost\n::1 localhost\n"
+                "0.0.0.0 ads.example\n10.1.1.1 bank.example other # x\n"
+                "broken line\n")
+        self.assertEqual(kit.hosts_entries(text), (
+            ["ads.example"], [("bank.example", "10.1.1.1"),
+                              ("other", "10.1.1.1")]))
+        self.assertIn("✓", kit.hosts_lines("127.0.0.1 localhost")[0])
+        path = self.store().path
+        self.assertEqual(kit.read_hosts(path), "")
+        with open(path, "w", encoding="utf-16") as f:
+            f.write("0.0.0.0 ads.example")
+        self.assertEqual(kit.hosts_entries(kit.read_hosts(path))[0],
+                         ["ads.example"])
+
+    def test_support_facts(self):
+        now = 1_800_000_000
+        data = {"outages": [[1, 2], [now - 600, now - 300]],
+                "speed_tests": [[now, 50.0, "S"]]}
+        text = "\n".join(kit.support_lines(
+            data, "Windows", None, None, None, None, now))
+        self.assertIn("узнать не удалось", text)
+        self.assertIn("Обрывы за 7 дней: 1", text)
+        self.assertIn("50.0 Мбит/с", text)
+        self.assertNotIn("Прокси", text)
+
+    def test_empty_name_does_not_reach_the_window(self):
+        state = core.showable({
+            "days": {"2026-01-01": {"": [1, 2]}}, "blocked": {"": ["C:\\x"]},
+            "priority": {"name": "", "hard": True}})
+        self.assertEqual(list(state["days"]["2026-01-01"]), [core.NAMELESS])
+        self.assertEqual(state["blocked"], {core.NAMELESS: ["C:\\x"]})
+        self.assertEqual(state["priority"]["name"], core.NAMELESS)
+
+
+class KitWindowTests(unittest.TestCase):
+    setUp = Version19Tests.setUp
+    open = Version19Tests.open
+    destroy = Version19Tests.destroy
+
+    def test_table_updates_with_an_empty_name_in_the_file(self):
+        store = core.Store(self.state)
+        store.add("", 10, 10)
+        store.save()
+        app = self.open()
+        app.refresh()
+        self.assertTrue(app.tree.exists(core.NAMELESS))
+
+    def test_new_functions_are_found_and_open(self):
+        titles = [title for title, _ in self.app.functions()]
+        for title, _ in self.app.kit_functions():
+            self.assertIn(title, titles)
+        self.app.store.add("a.exe", 1, 1, day="2026-01-01")
+        self.app.show_streak()
+        self.app.show_streak()  # replaces the window, does not add one
+        with mock.patch.object(kit_ui.simpledialog, "askstring",
+                               return_value="10.0.0.1/8"):
+            self.app.ask_subnet()
+        with mock.patch.object(kit_ui.simpledialog, "askstring",
+                               return_value="вчера сегодня"):
+            self.app.ask_compare()
+        with mock.patch.object(kit_ui.kit, "read_hosts", return_value=""):
+            self.app.show_hosts()
+        self.assertEqual(len(self.app.kit_windows), 4)
+        self.assertTrue(all(w.winfo_exists()
+                            for w in self.app.kit_windows.values()))
 
 
 if __name__ == "__main__":
