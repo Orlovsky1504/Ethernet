@@ -17,6 +17,25 @@ TOP = 10
 
 # ----- which network ---------------------------------------------------------
 
+def main_adapter(adapters, links):
+    """The adapter that carries the internet traffic."""
+    # A VPN takes over the route, but the traffic still goes through the
+    # network below it: a phone stays a metered network with a VPN on.
+    real = [a for a in adapters if not is_vpn(a, links)]
+    return min(real or adapters, key=lambda a: a["total"])
+
+
+def wifi_of(adapters, links, wifi):
+    """Details of the Wi-Fi the internet goes through, or None."""
+    if not adapters:
+        return None
+    guid = (links.get(main_adapter(adapters, links)["index"]) or {}).get("guid")
+    for key, info in (wifi or {}).items():
+        if guid and key.strip("{}").lower() == guid:
+            return info
+    return None
+
+
 def network_name(adapters, links, wifi):
     """The network the internet goes through: the Wi-Fi name, or the name of
     the adapter for a cable or a phone on USB; None without a connection.
@@ -25,12 +44,22 @@ def network_name(adapters, links, wifi):
     """
     if not adapters:
         return None
-    main = min(adapters, key=lambda a: a["total"])
-    guid = (links.get(main["index"]) or {}).get("guid")
-    for key, info in (wifi or {}).items():
-        if guid and key.strip("{}").lower() == guid and info.get("ssid"):
-            return clean_name(info["ssid"])
-    return clean_name(main["name"])
+    info = wifi_of(adapters, links, wifi)
+    if info and info.get("ssid"):
+        return clean_name(info["ssid"])
+    return clean_name(main_adapter(adapters, links)["name"])
+
+
+# Words in the names of the virtual cards of VPN programs. Not "virtual": the
+# switch of Hyper-V is one, and the real connection goes through it.
+VPN_CARDS = re.compile(
+    r"\b(vpn|tap-windows|wintun|wireguard|openvpn|tun|tailscale|zerotier)\b",
+    re.IGNORECASE)
+
+
+def is_vpn(adapter, links):
+    card = (links.get(adapter["index"]) or {}).get("card", "")
+    return bool(VPN_CARDS.search(f"{card} {adapter['name']}"))
 
 
 def clean_name(text):
@@ -88,9 +117,15 @@ def parse_day(text, day=None):
     try:
         if match:
             number, month = int(match[1]), int(match[2])
-            found = datetime.date(int(match[3] or now.year), month, number)
-            if not match[3] and found > now:  # "31.12" asked in January
-                found = datetime.date(now.year - 1, month, number)
+            if match[3]:
+                found = datetime.date(int(match[3]), month, number)
+            else:  # "31.12" asked in January, "29.02" a year after it
+                try:
+                    found = datetime.date(now.year, month, number)
+                except ValueError:
+                    found = None
+                if found is None or found > now:
+                    found = datetime.date(now.year - 1, month, number)
         else:
             found = datetime.date.fromisoformat(plain)
     except ValueError:

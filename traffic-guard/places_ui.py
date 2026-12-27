@@ -28,31 +28,44 @@ class Places:
     # ----- which network is it ----------------------------------------------
     def probe_network(self):
         """Slow: for a thread. None without a connection."""
+        return self.look_at_network()[0]
+
+    def look_at_network(self):
+        """(name or None, details of its Wi-Fi, address of the router).
+        Slow."""
         adapters = winnet.adapters()
         if not adapters:
-            return None
+            return None, None, None
         try:
             wifi = wlan.wifi()
         except (OSError, AttributeError):
             wifi = {}  # no access: the adapter gives the name
-        return places.network_name(adapters, winnet.links(), wifi)
+        links = winnet.links()
+        return (places.network_name(adapters, links, wifi),
+                places.wifi_of(adapters, links, wifi),
+                places.main_adapter(adapters, links).get("gateway"))
 
     def network_watch(self):
         now = time.monotonic()
         if self.net_busy or now < self.net_next:
             return
+        # Two PowerShell calls each time: not during a game, unless a metered
+        # network has to be recognised.
+        if (self.net_name and self.game_quiet()
+                and not self.store.data.get("metered")):
+            return
         self.net_next, self.net_busy = now + places.PROBE_EVERY, True
 
         def work():
             try:
-                found = self.probe_network()
+                found, wifi, gateway = self.look_at_network()
             except Exception:  # tried again later
-                found = None
-            self.jobs.put(lambda: self.network_found(found))
+                found = wifi = gateway = None
+            self.jobs.put(lambda: self.network_found(found, wifi, gateway))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def network_found(self, name):
+    def network_found(self, name, wifi=None, gateway=None):
         self.net_busy = False
         # A lost connection is not another network.
         if name:
@@ -80,6 +93,13 @@ class Places:
     def paused_by_mode(self, name):
         return self.paused_by_metered(name) or super().paused_by_mode(name)
 
+    def hold_reason(self):
+        """(title, text) why the background programs are to be paused now,
+        or None."""
+        if self.net_name is not None and self.is_metered(self.net_name):
+            return "Лимитная сеть", f"«{self.net_name}»"
+        return None
+
     def metered_step(self):
         """Keep the background programs paused while the network is metered.
 
@@ -88,10 +108,10 @@ class Places:
         data = self.store.data
         if self.closing:
             return
-        if self.net_name is None:  # not known yet: change nothing
-            return
-        if not self.is_metered(self.net_name):
-            self.lift_metered()
+        reason = self.hold_reason()
+        if not reason:
+            if self.net_name is not None:  # not known yet: change nothing
+                self.lift_metered()
             return
         made = data.setdefault("metered_paused", {})
         pause, now = data.setdefault("pause", {}), time.time()
@@ -121,7 +141,7 @@ class Places:
         if changed or added:
             self.save()
         if added:
-            self.alert("Лимитная сеть", f"«{self.net_name}»: на паузе "
+            self.alert(reason[0], f"{reason[1]}: на паузе "
                        + ", ".join(added) + ".")
 
     def lift_metered(self):
@@ -195,7 +215,7 @@ class Places:
         if self.places_window and self.places_window.winfo_exists():
             self.places_window.destroy()
         px, data = self.theme.px, self.store.data
-        window, box = self.tool_window("Расход по сетям", 760, 460)
+        window, box = self.tool_window("Расход по сетям", 1060, 480)
         self.places_window = window
         ttk.Label(box, style="Muted.TLabel", justify="left",
                   wraplength=px(720), text=(
@@ -214,6 +234,7 @@ class Places:
         for column, text in enumerate(heads):
             ttk.Label(table, text=text, style="Muted.TLabel").grid(
                 row=0, column=column, sticky="w", padx=(0, px(14)))
+        self.network_footer(box)
         for row, name in enumerate(names[:9], 1):
             cells = (name[:28], core.human(places.used(data, name)),
                      core.human(week.get(name, 0)),
@@ -222,6 +243,7 @@ class Places:
                 ttk.Label(table, text=text).grid(
                     row=row, column=column, sticky="w", padx=(0, px(14)),
                     pady=px(2))
+            self.network_row(table, row, name)
             on = self.is_metered(name)
             ttk.Button(
                 table, text="✓ Лимитная" if on else "Обычная",
@@ -235,6 +257,12 @@ class Places:
                     else "Порог…",
                     command=lambda n=name: self.ask_metered_warning(n)
                 ).grid(row=row, column=5, sticky="we", pady=px(2))
+
+    def network_row(self, table, row, name):
+        """More cells of one network in the window of the networks."""
+
+    def network_footer(self, box):
+        """What stands under the table of the networks."""
 
     def switch_metered(self, name, on):
         self.set_metered(name, on)

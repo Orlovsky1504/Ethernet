@@ -103,6 +103,12 @@ class Home:
                      data.get("metered_paused", {}), playing.get("paused", {})):
             if name in made and data.get("pause", {}).get(name) == made[name]:
                 self.unblock(name)
+        # The modes pause it again when the time is over: it was opened for
+        # "only this program", not for good.
+        for made in (focus.get("paused", {}), data.get("saver_paused", {}),
+                     data.get("saver_done", {}),
+                     data.get("metered_paused", {}), playing.get("paused", {})):
+            made.pop(name, None)
         self.solo_retry.clear()
         self.store.data["solo"] = {
             "name": name, "until": int(time.time()) + minutes * 60,

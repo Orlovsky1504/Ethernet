@@ -216,7 +216,9 @@ class Dashboard:
                 f"{name}?\n\nОн перестанет учитываться в итогах и лимитах. "
                 "Блокировки, лимиты и пометки останутся."):
             return
+        recorded = self.store.month_recorded()
         overview.forget_program(self.store.data, name)
+        self.store.keep_operator_figure(recorded)
         self.session_apps.pop(name, None)
         self.log_event(f"Удалена статистика: {name}")
         self.refresh()

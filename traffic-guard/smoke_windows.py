@@ -637,6 +637,42 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         app.monitor.stop()
         root.destroy()
 
+# The tools for a laptop away from home, added in 1.33.
+check(winnet.on_battery() in (True, False), "the power source is told")
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+    cloud = os.path.join(folder, "onedrive.exe")
+    shutil.copy(winnet.system_exe("where.exe"), cloud)
+    root = tk.Tk()
+    app = main.App(root, data_path=os.path.join(folder, "state.json"))
+    app.alert = lambda title, text: None
+    try:
+        app.paths["onedrive.exe"] = [cloud]
+        network, wifi, gateway = app.look_at_network()
+        check(network and gateway, f"the router is known ({gateway})")
+        app.net_name, app.net_next = network, float("inf")
+        app.on_battery = lambda: True
+        app.store.data["battery_saver"] = True
+        app.metered_step()
+        check(winnet.is_blocked(cloud), "on battery a cloud is closed")
+        app.on_battery = lambda: False
+        app.metered_step()
+        check(not winnet.is_blocked(cloud), "with the charger it is open")
+        app.set_metered(network, True)
+        app.places_step()
+        app.show_networks()
+        app.show_mini()
+        app.set_mini_alpha(60)
+        root.update()
+        check(abs(float(app.mini.attributes("-alpha")) - 0.6) < 0.01,
+              "the mini window is see-through")
+        app.set_metered(network, False)
+    finally:
+        app.unblock("onedrive.exe")
+        app.stop_tick()
+        app.end_priority()
+        app.monitor.stop()
+        root.destroy()
+
 # QoS and the registry value of the priority mode, on a real Windows.
 try:
     winnet.set_qos((("tg smoke game.exe", "priority"),
