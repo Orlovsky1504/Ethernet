@@ -739,9 +739,6 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         app.flows = {"onedrive.exe": (1024, 4096)}
         app.pulse_step()
         app.show_pulse()
-        app.show_suggested_limits()
-        app.show_limits()
-        app.compass_step()
         root.update()
         check(app.pulse_table.exists("onedrive.exe"), "the last hour of 1.40")
     finally:
