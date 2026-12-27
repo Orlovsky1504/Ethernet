@@ -354,12 +354,14 @@ class Home:
         side = int(canvas.cget("width"))
         quiet = 4  # the white frame that scanners need
         dot = max(side // (len(grid) + 2 * quiet), 1)
-        full = dot * (len(grid) + 2 * quiet)
-        canvas.create_rectangle(0, 0, full, full, fill="white", width=0)
+        # The dots are whole pixels: what is left over is shared by both sides.
+        edge = max(side - dot * (len(grid) + 2 * quiet), 0) // 2
+        canvas.create_rectangle(0, 0, side, side, fill="white", width=0)
         for y, row in enumerate(grid):
             for x, dark in enumerate(row):
                 if dark:
-                    left, top = (x + quiet) * dot, (y + quiet) * dot
+                    left = edge + (x + quiet) * dot
+                    top = edge + (y + quiet) * dot
                     canvas.create_rectangle(left, top, left + dot, top + dot,
                                             fill="black", width=0)
 
