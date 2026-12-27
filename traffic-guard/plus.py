@@ -56,7 +56,9 @@ class Plus:
             lines.append(
                 (f"Осталось {core.human(quota - used)}" if used < quota
                  else f"Перерасход {core.human(used - quota)}")
-                + f" · в день до {core.human(insight.daily_allowance(self.store))}")
+                + (f" · в день до "
+                   f"{core.human(insight.daily_allowance(self.store))}"
+                   if used < quota else " · лимит исчерпан"))
         else:
             lines.append(f"Израсходовано {core.human(used)}. Лимит не задан.")
         price = self.store.data.get("price")

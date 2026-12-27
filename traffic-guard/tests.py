@@ -44,6 +44,7 @@ import toolkit
 import polish
 import smart
 import etw
+import game
 import main
 import meter
 import speed
@@ -4648,6 +4649,244 @@ class Version29WindowTests(unittest.TestCase):
         self.assertEqual(ran, [1])
         self.assertGreater(self.app.saved, 0)
         report.assert_called_once()
+
+
+class GameTests(unittest.TestCase):
+    def test_games_are_recognised_and_can_be_changed(self):
+        data = {"game_custom": {"my.exe": "My"}, "game_excluded": {"gta5.exe": True}}
+        self.assertTrue(game.is_game("cs2.exe", data))
+        self.assertTrue(game.is_game("my.exe", data))
+        for name in ("gta5.exe", "chrome.exe", "", None):
+            self.assertFalse(game.is_game(name, data), name)
+
+    def test_what_is_paused(self):
+        data = {"auto_rules": {"bg.exe": "bg", "onedrive.exe": "keep"},
+                "priority": {"name": "dropbox.exe", "hard": True}}
+        opts = game.settings(data)
+        names = game.pause_targets(data, "cs2.exe", opts)
+        self.assertIn("bg.exe", names)
+        self.assertIn("qbittorrent.exe", names)
+        for name in ("onedrive.exe", "dropbox.exe", "steam.exe", "discord.exe"):
+            self.assertNotIn(name, names)
+        opts["pause_launchers"] = True
+        names = game.pause_targets(data, "cs2.exe", opts)
+        self.assertNotIn("steam.exe", names)  # the game needs it
+        self.assertIn("epicgameslauncher.exe", names)
+        # the launcher of an unknown game is unknown: none is closed
+        self.assertNotIn("steam.exe", game.pause_targets(data, "my.exe", opts))
+
+    def test_qos_keeps_voice_and_limits(self):
+        opts = game.settings({})
+        policies = dict(game.qos((("onedrive.exe", 5000),), "cs2.exe", opts))
+        self.assertEqual(policies["cs2.exe"], "priority")
+        self.assertEqual(policies["onedrive.exe"], 5000)
+        self.assertEqual(policies["steam.exe"], "throttle")
+        self.assertNotIn("discord.exe", policies)
+        self.assertEqual(game.qos((), "", opts), ())
+
+    def test_ping_statistics_spikes_and_grade(self):
+        stats = game.PingStats()
+        self.assertFalse(any(stats.add(30) for _ in range(20)))
+        self.assertTrue(stats.add(200))
+        self.assertTrue(stats.add(None))
+        ping, jitter, loss = stats.session()
+        self.assertGreater(ping, 30)
+        self.assertAlmostEqual(loss, 100 / 22)
+        self.assertEqual(stats.spikes, 2)
+        self.assertEqual(game.grade(30, 2, 0), "A")
+        self.assertEqual(game.grade(30, 2, 10), "F")
+        self.assertEqual(game.grade(None, 0, 100), "F")
+        self.assertEqual(game.culprit({"a.exe": 10 ** 6, "g.exe": 10 ** 7},
+                                      {"g.exe"}), "a.exe")
+        self.assertIn("a.exe", game.lag_reason({"a.exe": 3, "": 1}))
+        self.assertIn("Wi-Fi", game.lag_reason({"": 4}))
+
+    def test_server_address_of_udp_events(self):
+        head = struct.pack("<II", 1, 100)
+        local, public = bytes([192, 168, 0, 2]), bytes([155, 133, 1, 2])
+        for pair in (local + public, public + local):
+            for event in (42, 43):
+                self.assertEqual(etw.remote_address(event, head + pair),
+                                 "155.133.1.2")
+        self.assertIsNone(etw.remote_address(10, head + public + local))  # TCP
+        self.assertIsNone(etw.remote_address(42, head + local + local))
+        self.assertIsNone(etw.remote_address(58, head + local))  # too short
+
+    def test_state_keeps_and_cleans_game_data(self):
+        record = game.session_record(1, 100, "cs2.exe", game.PingStats(),
+                                     1, 2, {"": 1})
+        good = {"game": {"name": "cs2.exe", "since": 5, "manual": False,
+                         "paused": {"a.exe": 9}},
+                "game_opts": {"auto": True, "break_min": 30,
+                              "overlay_at": [1, 2]},
+                "game_custom": {"my.exe": "My"},
+                "game_excluded": {"gta5.exe": True},
+                "game_sessions": [record]}
+        clean = core.clean_state(good)
+        for key, value in good.items():
+            self.assertEqual(clean[key], value, key)
+        bad = core.clean_state({"game": {"name": 1}, "game_sessions": [{}],
+                                "game_opts": {"auto": 1, "x": True}})
+        self.assertNotIn("game", bad)
+        self.assertEqual(bad["game_sessions"], [])
+        self.assertEqual(bad["game_opts"], {})
+
+    def test_session_report_and_csv(self):
+        stats = game.PingStats()
+        for _ in range(20):
+            stats.add(50)
+        record = game.session_record(0, 3600, "cs2.exe", stats, 10 ** 8, 5, {})
+        data = {}
+        game.add_session(data, record)
+        game.add_session(data, {**record, "seconds": 5})  # did not happen
+        self.assertEqual(len(data["game_sessions"]), 1)
+        later = {**record, "ping": 90.0}
+        text = "\n".join(game.session_lines(later, data, data["game_sessions"]))
+        self.assertIn("хуже", text)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "g.csv")
+            game.export_csv(data, path)
+            with open(path, encoding="utf-8-sig") as f:
+                self.assertIn("cs2.exe;50.0", f.read())
+        self.assertIn("Counter-Strike 2", "\n".join(game.history_lines(data)))
+
+
+class GameWindowTests(unittest.TestCase):
+    setUp, open, destroy = (Version19Tests.setUp, Version19Tests.open,
+                            Version19Tests.destroy)
+
+    def prepare(self):
+        app = self.app
+        app.root.after_cancel(app.after_id)
+        for name in ("onedrive.exe", "qbittorrent.exe", "cs2.exe"):
+            app.paths[name] = [self.program]
+        self.front = "cs2.exe"
+        for target, name, value in (
+                (main.winnet, "foreground_name", lambda: self.front),
+                (main.winnet, "get_update_limit", lambda: 0),
+                (main.winnet, "set_update_limit", mock.Mock()),
+                (app, "game_start_ping", lambda: None),
+                (app, "offer_nla", lambda: None)):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        app.store.data["game_opts"] = {"auto": True}
+        return app
+
+    def test_starts_with_the_game_and_gives_everything_back(self):
+        app = self.prepare()
+        app.game_step(1)
+        self.assertEqual(app.game_name(), "cs2.exe")
+        self.assertIn("onedrive.exe", app.store.data["blocked"])
+        self.assertIn("qbittorrent.exe", app.store.data["blocked"])
+        self.assertTrue(app.quiet_now())
+        self.assertIn(("cs2.exe", "priority"), app.wanted_qos(None, False))
+        main.winnet.set_update_limit.assert_called_with(64)
+        app.store.data["game"]["since"] -= 600
+        self.front = "explorer.exe"
+        app.game_seen -= game.IDLE + 1
+        app.game_step(1)
+        self.assertFalse(app.game_active())
+        self.assertEqual(app.store.data["blocked"], {})
+        self.assertEqual(app.store.data["pause"], {})
+        main.winnet.set_update_limit.assert_called_with(0)
+        self.assertEqual(app.store.data["game_sessions"][-1]["game"], "cs2.exe")
+        app.alert.assert_called_once()
+
+    def test_sleep_of_the_pc_is_not_played_time(self):
+        app = self.prepare()
+        app.game_step(1)
+        since = app.store.data["game"]["since"]
+        app.game_step(3600)
+        self.assertEqual(app.store.data["game"]["since"], since + 3600)
+
+    def test_the_users_choice_wins(self):
+        app = self.prepare()
+        app.store.data["blocked"]["qbittorrent.exe"] = [self.program]
+        app.game_step(1)
+        app.unblock("onedrive.exe")  # opened by hand
+        app.game_step(1)
+        self.assertNotIn("onedrive.exe", app.store.data["blocked"])
+        app.toggle_game()
+        self.assertIn("qbittorrent.exe", app.store.data["blocked"])
+        app.game_step(1)  # switched off by hand: not on again at once
+        self.assertFalse(app.game_active())
+
+    def test_a_switch_turned_off_lifts_its_pauses(self):
+        app = self.prepare()
+        app.game_step(1)
+        app.set_game_option("pause_background", False)
+        self.assertEqual(app.store.data["blocked"], {})
+        app.set_game_option("pause_background", True)
+        self.assertIn("onedrive.exe", app.store.data["blocked"])
+
+    def test_exit_and_crash_leave_nothing_paused(self):
+        app = self.prepare()
+        app.game_step(1)
+        app.game_live = False  # as after a crash: only the file remains
+        app.game_step(1)  # ends the old one, starts a new one
+        self.assertTrue(app.game_live)
+        app.game_step(1)
+        app.monitor = mock.Mock()
+        app.monitor.drain.return_value = {}
+        with mock.patch.object(main.messagebox, "askyesnocancel") as ask, \
+                mock.patch.object(app.root, "destroy"):
+            app.close()
+        ask.assert_not_called()  # the pauses of the game are not a question
+        self.assertEqual(app.store.data["blocked"], {})
+        self.assertNotIn("game", app.store.data)
+
+    def test_only_this_program_takes_over_a_game_pause(self):
+        app = self.prepare()
+        app.game_step(1)
+        self.assertTrue(app.can_solo("onedrive.exe"))
+        app.start_solo("onedrive.exe", 60)
+        self.assertNotIn("onedrive.exe", app.store.data["blocked"])
+
+    def test_lag_names_the_program(self):
+        app = self.prepare()
+        app.game_step(1)
+        app.game_ping_stop = stop = threading.Event()
+        for _ in range(15):
+            app.game_ping(stop, 30, "")
+        app.speed = {"chrome.exe": 10 ** 6}
+        app.game_ping(stop, 400, "")
+        self.assertEqual(app.game_culprits["chrome.exe"], 1)
+        app.game_ping(threading.Event(), 400, "")  # a late answer of an old run
+        self.assertEqual(app.game_stats.spikes, 1)
+
+    def test_page_manual_mode_timer_and_night(self):
+        app = self.prepare()
+        app.show_page("games")
+        app.toggle_game()
+        app.game_step(1)
+        self.assertIn("Counter-Strike", app.game_widgets["status"].cget("text"))
+        app.toggle_theme()
+        app.game_step(1)
+        self.assertTrue(app.overlay.winfo_exists())
+        app.set_game_option("overlay", False)
+        self.assertIsNone(app.overlay)
+        app.set_sleep_timer(1, "sleep")
+        app.sleep_timer = (0, "sleep")
+        app.sleep_step()
+        self.assertEqual(app.power, ["sleep", None])
+        self.assertEqual(app.power_reason[1], "по таймеру")
+        app.cancel_power()
+        self.assertEqual(app.power_reason[1], "после загрузки")
+        app.paths["steam.exe"] = [self.program]
+        with mock.patch.object(main.messagebox, "askyesno", return_value=True):
+            app.night_launchers()
+            self.assertEqual(app.store.data["schedules"]["steam.exe"],
+                             game.NIGHT)
+            app.night_launchers()
+        self.assertEqual(app.store.data["schedules"], {})
+
+    def test_month_card_over_the_limit(self):
+        app = self.app
+        app.store.set_month_limit(1, 1)
+        app.store.add("a.exe", 10 ** 7, 0)
+        self.assertNotIn("до 0", app.allowance_line())
+        self.assertIn("исчерпан", app.allowance_line())
 
 
 if __name__ == "__main__":

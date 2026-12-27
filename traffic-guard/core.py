@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.29.0"
+VERSION = "1.30.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 NAMELESS = "(без имени)"  # a program saved under an empty name
@@ -152,7 +152,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "milestone_mb", "milestone_done", "weekly", "weekly_day",
          "online_alert", "wol", "later", "unusual_alert", "unusual_done",
          "device_watch", "speed_daily", "speed_day", "recent",
-         "last_adapter", "budget", "solo")
+         "last_adapter", "budget", "solo", "game", "game_opts",
+         "game_custom", "game_excluded", "game_sessions")
 
 
 def _count(value, high=2 ** 63):
@@ -211,7 +212,7 @@ def _layout(ui):
         return lambda v: isinstance(v, str) and v in values
 
     checks = {
-        "page": one_of("traffic", "history", "route"),
+        "page": one_of("traffic", "history", "route", "games"),
         "filter": one_of("all", "background", "blocked", "limited", "noted"),
         "period": one_of("today", "yesterday", "week", "days30", "billing"),
         "history_days": lambda v: _count(v) and v in (7, 30, KEEP_DAYS),
@@ -269,6 +270,38 @@ def month_sums(days):
             item[0] += sent
             item[1] += received
     return sums
+
+
+def _clean_games(loaded, data, section):
+    """The settings, the history and the running state of the game mode."""
+    import game  # it needs this module: imported when used
+
+    if "game_opts" in loaded:
+        switches = {key for key, _, _ in game.OPTIONS}
+        data["game_opts"] = section("game_opts", lambda k, v: (
+            (k in switches and isinstance(v, bool))
+            or (k == "break_min" and _count(v, game.BREAK_MAX))
+            or (k == "day_min" and _count(v, game.DAY_MAX))
+            or (k == "overlay_at" and isinstance(v, list) and len(v) == 2
+                and all(type(n) is int for n in v))))
+    if "game_custom" in loaded:
+        data["game_custom"] = section("game_custom", lambda _, s: (
+            isinstance(s, str) and 0 < len(s) <= NOTE_LENGTH))
+    if "game_excluded" in loaded:
+        data["game_excluded"] = section(
+            "game_excluded", lambda _, v: v is True)
+    if isinstance(loaded.get("game_sessions"), list):
+        data["game_sessions"] = [
+            s for s in loaded["game_sessions"] if game.valid_session(s)]
+    running = loaded.get("game")
+    if (isinstance(running, dict) and isinstance(running.get("name"), str)
+            and _count(running.get("since"), 2 ** 33)
+            and isinstance(running.get("paused"), dict)):
+        data["game"] = {
+            "name": running["name"], "since": running["since"],
+            "manual": running.get("manual") is True,
+            "paused": {n: t for n, t in running["paused"].items()
+                       if _count(t)}}
 
 
 def clean_state(loaded):
@@ -335,6 +368,7 @@ def clean_state(loaded):
             and isinstance(solo.get("paused"), dict)):
         data["solo"] = {"name": solo["name"], "until": solo["until"], "paused": {
             n: t for n, t in solo["paused"].items() if _count(t)}}
+    _clean_games(loaded, data, section)
     budget = loaded.get("budget")
     if (isinstance(budget, dict) and _count(budget.get("mb"), MAX_LIMIT_MB)
             and budget["mb"] and _count(budget.get("used"))):
@@ -751,7 +785,8 @@ class Store:
                 | set(self.data.get("pinned", {}))
                 | set(self.data.get("watched_apps", {}))
                 | set(self.data.get("upload_caps", {}))
-                | set(self.data.get("later", {})))
+                | set(self.data.get("later", {}))
+                | set(self.data.get("game_custom", {})))
         for apps in self.data["days"].values():
             used.update(apps)
         paths = self.data.get("paths", {})

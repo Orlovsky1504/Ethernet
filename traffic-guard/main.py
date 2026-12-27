@@ -29,6 +29,7 @@ from dashboard import Dashboard, ctrl_keys
 from etw import TrafficMonitor
 from extras import Extras
 from features import Features
+from game_ui import Game
 from handy import Handy
 from helpers_ui import Helpers
 from home_ui import Home
@@ -62,7 +63,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
+class App(Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
@@ -115,6 +116,7 @@ class App(Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, 
         self.init_home()
         self.init_radar()
         self.init_outlook()
+        self.init_game()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -153,7 +155,8 @@ class App(Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, 
         # Cyrillic_a is the same key with the Russian layout.
         for key in ctrl_keys("f", "a"):
             root.bind(key, lambda _: self.focus_search())
-        for number, page in enumerate(("traffic", "history", "route"), 1):
+        for number, page in enumerate(
+                ("traffic", "history", "route", "games"), 1):
             root.bind(f"<Control-Key-{number}>",
                       lambda _, p=page: self.show_page(p))
         self.bind_hotkeys()
@@ -193,7 +196,8 @@ class App(Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, 
         body.pack(side="left", fill="both", expand=True)
         for key, title, make in (("traffic", "Трафик", self.build_traffic),
                                  ("history", "История", self.build_history),
-                                 ("route", "Подключение", self.build_route)):
+                                 ("route", "Подключение", self.build_route),
+                                 ("games", "Игры", self.build_games)):
             self.nav[key] = ttk.Button(side, text=title, width=15,
                                        command=lambda k=key: self.show_page(k))
             self.nav[key].pack(fill="x", pady=px(1 if dense else 2))
@@ -250,6 +254,8 @@ class App(Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, 
         self.pages[key].pack(fill="both", expand=True)
         if key == "history":
             self.refresh_history()
+        elif key == "games":
+            self.update_game_page()
 
     def focus_search(self):
         self.show_page("traffic")
@@ -511,6 +517,7 @@ class App(Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, 
             self.device_step,
             self.notify_step,
             self.cover_new_paths,
+            lambda: self.game_step(elapsed),
             lambda: self.auto_step(elapsed),
             self.priority_step,
             self.check_total,
@@ -862,6 +869,7 @@ class App(Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, 
                     label=("✓ " if mark == value else "    ") + label,
                     command=lambda v=value: self.mark_auto(item, v))
         self.add_solo_menu(menu, item)
+        self.add_game_menu(menu, item)
         self.add_toolkit_menu(menu, item)
         self.add_category_menu(menu, item)
         self.add_cap_menu(menu, item)
@@ -1926,7 +1934,9 @@ class App(Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, 
             self.root.after_cancel(self.after_id)
 
     def close(self):
-        pauses = list(self.store.data.get("pause", {}))
+        # Those of the game mode end by themselves below: nothing to ask.
+        pauses = [n for n in self.store.data.get("pause", {})
+                  if not self.paused_by_game(n)]
         lift = False
         if pauses:
             lift = messagebox.askyesnocancel(
@@ -1949,6 +1959,7 @@ class App(Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, 
                 if error:
                     messagebox.showerror("Не удалось разблокировать", error)
         self.stop_tick()
+        self.shutdown_game()
         self.end_all_allowed()
         try:
             self.remember_ui()

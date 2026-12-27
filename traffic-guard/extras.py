@@ -421,7 +421,8 @@ class Extras:
                     "quiet_hours", "devices", "profiles", "network_profiles",
                     "pay", "sites",
                     "milestone_mb", "weekly", "online_alert",
-                    "unusual_alert", "device_watch", "speed_daily"):
+                    "unusual_alert", "device_watch", "speed_daily",
+                    "game_opts", "game_custom", "game_excluded"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
         self.monitor.skip_lan = bool(data.get("skip_lan"))
