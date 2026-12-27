@@ -3,6 +3,7 @@
 It adds and removes a firewall rule and changes the update sharing policy
 (then restores it), so it is meant for CI or a test machine.
 """
+import datetime
 import os
 import shutil
 import socket
@@ -525,7 +526,13 @@ with tempfile.TemporaryDirectory() as folder:
                       "a file is served to the network")
         finally:
             share.stop()
+        # Without anything to offer a message box would wait for a click.
+        app.store.data["days"].update({
+            (datetime.date.today() - datetime.timedelta(days=back)).isoformat():
+            {"tg smoke.exe": [0, 500 * 1024 * 1024]} for back in (1, 2, 3)})
         app.show_suggested_limits()
+        check(app.limits_window.winfo_exists(), "limits are suggested")
+        app.limits_window.destroy()
         app.show_page("route")
         app.show_route_group("Дом и сеть")
         root.update()
