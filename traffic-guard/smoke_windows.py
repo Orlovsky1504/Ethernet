@@ -89,6 +89,15 @@ try:
     counts = monitor.drain()
     sent, received = counts.get(os.getpid(), (0, 0))
     check(sent > 0 and received > 10_000, f"ETW counted {sent}/{received} bytes")
+    # The game mode finds the server of a game in the addresses of UDP events.
+    monitor.watch_pids = frozenset((os.getpid(),))
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        for _ in range(20):
+            client.sendto(b"x" * 1000, ("8.8.8.8", 9))
+    time.sleep(4)
+    remote = monitor.drain_remote()
+    check(remote.get("8.8.8.8", 0) >= 10_000,
+          f"ETW gives the address of a UDP server ({remote})")
 finally:
     monitor.stop()
 
@@ -555,6 +564,38 @@ if not winnet.autostart_enabled():  # never touch a real installation
             winnet.disable_autostart()
             shutil.rmtree(winnet.install_dir(), ignore_errors=True)
         check(not winnet.autostart_enabled(), "autostart task removed")
+
+# The game mode from start to end, with the real firewall and registry.
+with tempfile.TemporaryDirectory() as folder:
+    cloud = os.path.join(folder, "onedrive.exe")
+    shutil.copy(winnet.system_exe("where.exe"), cloud)
+    limit = winnet.get_update_limit()
+    root = tk.Tk()
+    app = main.App(root, data_path=os.path.join(folder, "state.json"))
+    app.alert = lambda title, text: None
+    try:
+        app.paths["onedrive.exe"] = [cloud]
+        app.show_page("games")
+        app.start_game("cs2.exe", manual=True)
+        check(winnet.is_blocked(cloud), "the game mode closes a cloud")
+        end = time.monotonic() + 8
+        while time.monotonic() < end:
+            root.update()
+            time.sleep(0.05)
+        check(app.game_stats.count > 0, f"ping of the game mode "
+              f"({app.game_stats.session()})")
+        check(app.overlay and app.overlay.winfo_viewable(), "the overlay shows")
+        check(app.end_game() == [], "the game mode ends")
+        check(not winnet.is_blocked(cloud), "the cloud is open again")
+        check(winnet.get_update_limit() == limit,
+              "the limit of Windows Update is restored")
+    finally:
+        app.shutdown_game()
+        app.unblock("onedrive.exe")
+        app.stop_tick()
+        app.end_priority()
+        app.monitor.stop()
+        root.destroy()
 
 # QoS and the registry value of the priority mode, on a real Windows.
 try:

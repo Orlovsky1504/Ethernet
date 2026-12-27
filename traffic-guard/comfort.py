@@ -188,6 +188,9 @@ class Comfort:
             if self.power is None or action == "off":
                 self.power = [action, None]
 
+    # (title of the countdown, ending of the journal line)
+    power_reason = ("Загрузка закончена", "после загрузки")
+
     def power_step(self):
         if not self.power:
             return
@@ -206,8 +209,9 @@ class Comfort:
         if left < -meter.SLEPT:
             self.cancel_power()  # the PC slept meanwhile: the moment is gone
         elif left <= 0:
+            done = self.power_reason[1]
             self.cancel_power()
-            self.log_event(f"{POWER_TITLES[action]} после загрузки")
+            self.log_event(f"{POWER_TITLES[action]} {done}")
             self.save()
             try:
                 (winnet.sleep_pc if action == "sleep" else winnet.shutdown_pc)()
@@ -228,7 +232,7 @@ class Comfort:
         window.attributes("-topmost", True)
         box = ttk.Frame(window, padding=px(20))
         box.pack(fill="both", expand=True)
-        ttk.Label(box, text="Загрузка закончена",
+        ttk.Label(box, text=self.power_reason[0],
                   style="Title.TLabel").pack(anchor="w")
         self.power_label = ttk.Label(
             box, text=f"{POWER_TITLES[self.power[0]]} через {COUNTDOWN} с.")
@@ -241,6 +245,7 @@ class Comfort:
 
     def cancel_power(self):
         self.power = None
+        self.__dict__.pop("power_reason", None)
         self.close_countdown()
 
     def close_countdown(self):

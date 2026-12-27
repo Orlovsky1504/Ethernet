@@ -14,6 +14,7 @@ import time
 from tkinter import messagebox, ttk
 
 import core
+import game
 import speed
 import watch
 import winnet
@@ -158,6 +159,12 @@ class AutoLimit:
             if name in self.store.data.get("auto_held", {}):
                 self.auto_skipped.add(name)
 
+    def game_active(self):  # the game mode (game_ui.py) answers for real
+        return False
+
+    def game_holds_updates(self):
+        return False
+
     # ----- the decision ---------------------------------------------------
     def auto_managed(self, foreground=None):
         """Background programs the automatic mode may slow down or pause."""
@@ -174,6 +181,9 @@ class AutoLimit:
                                        if kind == core.GAMES}
             if self.priority_active():
                 names -= set(core.priority_targets(rule))
+        playing = (data.get("game") or {}).get("name")
+        if playing:  # neither the game nor the launcher it needs
+            names -= {playing, *game.LAUNCHER_OF.get(playing, ())}
         held = data.get("auto_held", {})
         return {n for n in names
                 if (n in held or n not in data["blocked"])
@@ -186,7 +196,8 @@ class AutoLimit:
         if not data.get("auto_limit"):
             for name in list(data.get("auto_held", {})):
                 self.auto_release(name)
-            if "do_before" in data and now >= self.updates_at:
+            if ("do_before" in data and now >= self.updates_at
+                    and not self.game_holds_updates()):
                 self.updates_at = now + UPDATES_EVERY
                 self.restore_updates()
             return
@@ -200,7 +211,7 @@ class AutoLimit:
         if other >= max(20 * 1024, 0.05 * self.budget.down):
             self.busy_seen = now
         busy = (now - self.busy_seen < BUSY_FOR or away < INPUT_FOR
-                or self.priority_active())
+                or self.priority_active() or self.game_active())
         self.budget.traffic(down, up)
         limit_down, limit_up = self.budget.limits(busy)
 

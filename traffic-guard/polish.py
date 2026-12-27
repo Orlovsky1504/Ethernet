@@ -22,7 +22,8 @@ PORT_TRIES = 4
 TRACE = "https://speed.cloudflare.com/cdn-cgi/trace"
 
 HOTKEYS = (
-    ("Ctrl+1, 2, 3", "Трафик, История, Подключение"),
+    ("Ctrl+1, 2, 3, 4", "Трафик, История, Подключение, Игры"),
+    ("Ctrl+G", "игровой режим: включить или выключить"),
     ("Ctrl+F", "поиск программы"),
     ("Esc", "очистить поиск, закрыть окно"),
     ("Enter", "подробности о выбранной программе"),
@@ -193,7 +194,8 @@ class Polish:
                                      ("k", "el", self.toggle_compact),
                                      ("l", "de", self.show_rules),
                                      ("n", "te", self.ask_program),
-                                     ("p", "ze", self.show_palette)):
+                                     ("p", "ze", self.show_palette),
+                                     ("g", "pe", self.toggle_game)):
             for key in dashboard.ctrl_keys(latin, cyrillic):
                 root.bind(key, lambda _, run=run: run())
 

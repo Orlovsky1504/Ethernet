@@ -110,7 +110,13 @@ class Features:
 
     def allowance_line(self):
         allowed = insight.daily_allowance(self.store)
-        return "" if allowed is None else f"\nв день до {core.human(allowed)}"
+        if allowed is None:
+            return ""
+        used_up = (self.store.month_used()
+                   >= self.store.month_quota() * 1024 * 1024)
+        if used_up or not allowed:  # also used up by today alone
+            return "\nлимит исчерпан"
+        return f"\nв день до {core.human(allowed)}"
 
     def update_title(self, down, up):
         """A minimized window shows the speed on the taskbar."""

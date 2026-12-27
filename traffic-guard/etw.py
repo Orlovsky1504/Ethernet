@@ -4,6 +4,7 @@ Counts TCP and UDP (including QUIC) bytes. Requires administrator rights.
 Only packet sizes and PIDs are read, never packet contents.
 """
 import ctypes as C
+import socket
 import struct
 import threading
 import uuid
@@ -18,6 +19,7 @@ SEND_V4 = {10, 42}
 RECV_V4 = {11, 43}
 SEND_V6 = {26, 58}
 RECV_V6 = {27, 59}
+UDP = {42, 43, 58, 59}
 
 
 class GUID(C.Structure):
@@ -125,12 +127,33 @@ def parse_event(event_id, data, skip_lan=False):
     return pid, 0, size
 
 
+def remote_address(event_id, data):
+    """The public address at one end of a UDP event, or None.
+
+    Whichever of the two addresses is not of this network is the other side,
+    in both directions.
+    """
+    if event_id not in UDP:
+        return None
+    family, length = ((socket.AF_INET, 4) if event_id in (42, 43)
+                      else (socket.AF_INET6, 16))
+    if len(data) < 8 + 2 * length:
+        return None
+    for offset in (8, 8 + length):
+        address = data[offset:offset + length]
+        if not is_local(address):
+            return socket.inet_ntop(family, address)
+    return None
+
+
 class TrafficMonitor:
     skip_lan = False  # set by the window
+    watch_pids = frozenset()  # whose servers are wanted (the game mode)
 
     def __init__(self):
         self._lock = threading.Lock()
         self._counts = {}
+        self._remote = {}  # address -> bytes of the watched programs
         self._session = u64(0)
         self._trace = None
         self._thread = None
@@ -143,6 +166,12 @@ class TrafficMonitor:
         """Return {pid: [sent, received]} accumulated since the last call."""
         with self._lock:
             result, self._counts = self._counts, {}
+        return result
+
+    def drain_remote(self):
+        """{address: bytes over UDP} of watch_pids since the last call."""
+        with self._lock:
+            result, self._remote = self._remote, {}
         return result
 
     def _on_event(self, record_ptr):
@@ -158,6 +187,13 @@ class TrafficMonitor:
                     item = self._counts.setdefault(pid, [0, 0])
                     item[0] += sent
                     item[1] += received
+                    if pid in self.watch_pids:
+                        address = remote_address(
+                            record.EventHeader.EventDescriptor.Id, data)
+                        if address:
+                            self._remote[address] = (
+                                self._remote.get(address, 0)
+                                + sent + received)
         except Exception:
             pass  # an exception must never escape into ETW
 
