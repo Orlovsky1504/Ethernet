@@ -250,8 +250,7 @@ def merge_history(store, days):
                 target[name] = new
                 added += 1
     # The figure of the operator already holds the traffic of these days.
-    if store.carry():
-        store.data["carry"]["bytes"] -= store.month_recorded() - recorded
+    store.keep_operator_figure(recorded)
     return added
 
 

@@ -39,6 +39,7 @@ import kit
 import kit_ui
 import more
 import overview
+import mobile
 import places
 import plus
 import tariff
@@ -5171,6 +5172,145 @@ class Version132Tests(Version14Tests):
 
 for _name in [n for n in vars(Version14Tests) if n.startswith("test")]:
     setattr(Version132Tests, _name, None)
+
+
+class Version133Tests(unittest.TestCase):
+    """The fixes of 1.33 and the tools for a laptop away from home."""
+
+    setUp, open, destroy = (Version19Tests.setUp, Version19Tests.open,
+                            Version19Tests.destroy)
+    running = Version132Tests.running
+
+    def prepare(self):
+        self.app.root.after_cancel(self.app.after_id)
+        self.folder = os.path.dirname(self.state)
+        return self.running()
+
+    def test_a_vpn_does_not_hide_the_phone(self):
+        adapters = [{"index": 4, "name": "Wi-Fi", "total": 40},
+                    {"index": 9, "name": "Подключение 2", "total": 5}]
+        links = {4: {"guid": "ab-1", "card": "Intel Wireless"},
+                 9: {"guid": "cd-2", "card": "TAP-Windows Adapter V9"}}
+        wifi = {"ab-1": {"ssid": "Телефон"}}
+        self.assertEqual(places.network_name(adapters, links, wifi), "Телефон")
+        # Only the VPN has a route: it names the network.
+        self.assertEqual(places.network_name(adapters[1:], links, wifi),
+                         "Подключение 2")
+        # The switch of Hyper-V is virtual but carries the real connection.
+        self.assertFalse(places.is_vpn(
+            {"index": 1, "name": "vEthernet (LAN)"},
+            {1: {"card": "Hyper-V Virtual Ethernet Adapter"}}))
+
+    def test_leap_day_without_a_year(self):
+        self.assertEqual(places.parse_day("29.02", "2029-03-10"), "2028-02-29")
+        self.assertIsNone(places.parse_day("30.02", "2029-03-10"))
+
+    def test_removed_statistics_keep_the_figure_of_the_operator(self):
+        store = self.app.store
+        store.set_month_limit(1000, 1)
+        store.add("a.exe", 0, 100 * 1024 ** 2)
+        store.add("b.exe", 0, 50 * 1024 ** 2)
+        store.set_remaining(600 * 1024 ** 2)
+        with mock.patch.object(main.messagebox, "askyesno", return_value=True):
+            self.app.forget_statistics("a.exe")
+        self.assertEqual(store.month_used(), 400 * 1024 ** 2)
+
+    def test_import_after_a_correction_of_zero(self):
+        store = self.app.store
+        store.set_month_limit(1000, 1)
+        store.add("a.exe", 0, 100 * 1024 ** 2)
+        store.set_remaining(900 * 1024 ** 2)  # the operator agrees: carry 0
+        voyage.merge_history(store, {core.today(): {"b.exe": [0, 1024 ** 2]}})
+        self.assertEqual(store.month_used(), 100 * 1024 ** 2)
+
+    def test_modes_pause_the_chosen_program_again_after_solo(self):
+        data = self.prepare()
+        self.app.net_name = "телефон"
+        self.app.set_metered("телефон", True)
+        self.app.start_solo("onedrive.exe", 30)
+        self.assertNotIn("onedrive.exe", data["blocked"])
+        self.app.metered_step()
+        self.assertNotIn("onedrive.exe", data["blocked"])
+        self.app.end_solo()
+        self.app.metered_step()
+        self.assertIn("onedrive.exe", data["blocked"])
+
+    def test_background_waits_while_on_battery(self):
+        data = self.prepare()
+        self.app.on_battery = lambda: True
+        with mock.patch.object(main.messagebox, "askyesno", return_value=True):
+            self.app.toggle_battery_saver()
+        self.assertIn("onedrive.exe", data["blocked"])
+        self.app.on_battery = lambda: False
+        self.app.metered_step()  # the network is not even known yet
+        self.app.net_name = "дом"
+        self.app.metered_step()
+        self.assertNotIn("onedrive.exe", data["blocked"])
+
+    def test_switching_the_battery_mode_off_gives_the_network_back(self):
+        data = self.prepare()
+        self.app.on_battery = lambda: True
+        with mock.patch.object(main.messagebox, "askyesno", return_value=True):
+            self.app.toggle_battery_saver()
+        self.app.toggle_battery_saver()
+        self.assertNotIn("onedrive.exe", data["blocked"])
+
+    def test_weak_signal_is_told_once(self):
+        seen = mobile.SignalWatch()
+        self.assertEqual(
+            [seen.feed(q, 100.0 * n) for n, q in enumerate((20, 20, 20, 40, 20))],
+            [False, True, False, False, False])
+        self.assertFalse(seen.feed(80, 5000))
+        self.assertFalse(seen.feed(20, 5030))
+        self.assertTrue(seen.feed(20, 5060))
+
+    def test_open_network_and_phone(self):
+        data = self.prepare()
+        data["open_network_alert"] = True
+        wifi = {"security": "без пароля", "quality": 90}
+        for _ in range(2):
+            self.app.network_found("кафе", wifi, "192.168.0.1")
+        self.assertEqual(self.app.alert.call_count, 1)
+        for _ in range(2):
+            self.app.network_found("iPhone", None, "172.20.10.1")
+        self.assertEqual(self.app.alert.call_count, 2)
+        self.assertEqual(data["hotspot_told"], ["iPhone"])
+
+    def test_threshold_of_the_billing_period(self):
+        data = self.prepare()
+        self.app.net_name = "телефон"
+        data["metered"] = {"телефон": 0}
+        self.app.background_apps = lambda: []
+        self.app.set_period_warning("телефон", 1)
+        places.record(data, "телефон", 0, 2 * 1024 ** 2)
+        self.app.metered_warning()
+        self.app.metered_warning()
+        self.assertEqual(self.app.alert.call_count, 1)
+        self.app.show_networks()
+        self.app.set_period_warning("телефон", 0)
+        self.assertNotIn("телефон", data["metered_month"])
+
+    def test_networks_as_a_table(self):
+        self.assertEqual(mobile.networks_csv({}), "")
+        data = {"net_usage": {"2026-07-05": {"=a;b": [1, 2]}}}
+        self.assertEqual(mobile.networks_csv(data).splitlines()[1],
+                         "2026-07-05;\"'=a;b\";2;1")
+
+    def test_mini_window_and_new_settings(self):
+        self.app.show_mini()
+        self.app.set_mini_alpha(60)
+        clean = core.clean_state({
+            "mini_alpha": 60, "battery_saver": True, "metered_month": {"a": 5},
+            "hotspot_told": ["a", 1]})
+        self.assertEqual(clean["mini_alpha"], 60)
+        self.assertEqual(clean["hotspot_told"], ["a"])
+        self.assertEqual(clean["metered_month"], {"a": 5})
+        self.assertNotIn("mini_alpha", core.clean_state({"mini_alpha": 5}))
+        titles = [title for title, _ in self.app.functions()]
+        for title, _ in self.app.mobile_functions():
+            self.assertIn(title, titles)
+        # The smoke test on Windows expects one answer to this.
+        self.assertEqual(len(smart.search(titles, "мини-окно")), 1)
 
 
 if __name__ == "__main__":

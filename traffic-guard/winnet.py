@@ -542,6 +542,20 @@ class LastInput(C.Structure):
     _fields_ = [("size", C.c_uint32), ("tick", C.c_uint32)]
 
 
+class PowerStatus(C.Structure):
+    _fields_ = [("ac", C.c_ubyte), ("battery_flag", C.c_ubyte),
+                ("percent", C.c_ubyte), ("saver", C.c_ubyte),
+                ("lifetime", C.c_uint32), ("full_lifetime", C.c_uint32)]
+
+
+def on_battery():
+    """True if the computer runs without its charger. A desktop: False."""
+    status = PowerStatus()
+    if not system_dll("kernel32").GetSystemPowerStatus(C.byref(status)):
+        raise OSError("GetSystemPowerStatus failed")
+    return status.ac == 0  # 1: plugged in, 255: unknown
+
+
 def idle_seconds():
     """Seconds since the last key press or mouse move."""
     info = LastInput(C.sizeof(LastInput), 0)

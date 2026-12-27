@@ -190,6 +190,6 @@ def clear_history(data):
     data["days"] = {}
     for key in ("hours", "warned", "norm_day", "archive", "milestone_done",
                 "unusual_done", "game_sessions", "net_usage",
-                "metered_warned", "carry"):
+                "metered_warned", "metered_month_warned", "carry"):
         data.pop(key, None)
     data["alerted"] = {}

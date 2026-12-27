@@ -31,6 +31,7 @@ from extras import Extras
 from features import Features
 from game_ui import Game
 from guard_ui import Guard
+from mobile_ui import Mobile
 from places_ui import Places
 from handy import Handy
 from helpers_ui import Helpers
@@ -65,7 +66,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
+class App(Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
@@ -121,6 +122,7 @@ class App(Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Fea
         self.init_game()
         self.init_guard()
         self.init_places()
+        self.init_mobile()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -1980,7 +1982,7 @@ class App(Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Fea
         self.shutdown_game()
         errors = self.lift_metered()
         if errors:
-            messagebox.showerror("Не все паузы лимитной сети сняты",
+            messagebox.showerror("Не все паузы фона сняты",
                                  "\n".join(errors[:10]))
         self.end_all_allowed()
         try:

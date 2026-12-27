@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.32.0"
+VERSION = "1.33.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 NAMELESS = "(без имени)"  # a program saved under an empty name
@@ -155,7 +155,11 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "last_adapter", "budget", "solo", "game", "game_opts",
          "game_custom", "game_excluded", "game_sessions",
          "carry", "lag_ms", "away_mb", "theme_auto",
-         "net_usage", "metered", "metered_paused", "metered_warned")
+         "net_usage", "metered", "metered_paused", "metered_warned",
+         "metered_month", "metered_month_warned", "battery_saver",
+         "weak_signal_alert", "open_network_alert", "mini_alpha",
+         "hotspot_told")
+MINI_ALPHAS = (100, 93, 80, 60)  # per cent the mini window is opaque
 
 
 def _count(value, high=2 ** 63):
@@ -380,7 +384,9 @@ def clean_state(loaded):
     for key, keep in (
             ("metered", lambda _, mb: _count(mb, MAX_LIMIT_MB)),
             ("metered_paused", lambda _, t: _count(t)),
-            ("metered_warned", lambda _, d: _is_date(d))):
+            ("metered_warned", lambda _, d: _is_date(d)),
+            ("metered_month", lambda _, mb: _count(mb, MAX_LIMIT_MB) and mb),
+            ("metered_month_warned", lambda _, d: _is_date(d))):
         if key in loaded:
             data[key] = section(key, keep)
     carry = loaded.get("carry")
@@ -466,7 +472,8 @@ def clean_state(loaded):
                 "speed_bits", "upload_alert", "quiet", "daily_digest", "day_norm",
                 "cover_all", "compact", "on_top", "saver", "skip_lan",
                 "auto_update", "download_alert", "weekly", "online_alert",
-                "unusual_alert", "device_watch", "speed_daily"):
+                "unusual_alert", "device_watch", "speed_daily",
+                "battery_saver", "weak_signal_alert", "open_network_alert"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
     for key, keep in (("speed_tests", _speed_test), ("outages", _outage),
@@ -484,6 +491,12 @@ def clean_state(loaded):
     price = loaded.get("price")
     if type(price) in (int, float) and 0 < price <= MAX_PRICE:
         data["price"] = price
+    if isinstance(loaded.get("hotspot_told"), list):
+        data["hotspot_told"] = [
+            n for n in loaded["hotspot_told"] if isinstance(n, str) and n]
+    alpha = loaded.get("mini_alpha")
+    if _count(alpha, 100) and alpha in MINI_ALPHAS:
+        data["mini_alpha"] = alpha
     if loaded.get("theme") in ("dark", "light"):
         data["theme"] = loaded["theme"]
     for key in ("p2p_before", "do_before"):
@@ -709,6 +722,16 @@ class Store:
             "bytes": int(self.month_quota(day) * 1024 * 1024 - left
                          - self.month_recorded(day)),
             "start": period_start(self.month()["day"], day)}
+
+    def keep_operator_figure(self, recorded_before):
+        """Call after records of this billing month were added or removed:
+        what the operator said is left must not move because of that.
+
+        recorded_before: month_recorded() before the change.
+        """
+        item = self.data.get("carry")
+        if item and item["start"] == period_start(self.month()["day"]):
+            item["bytes"] -= self.month_recorded() - recorded_before
 
     def set_month_limit(self, mb, start_day):
         self._forget(MONTH)
