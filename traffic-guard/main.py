@@ -43,6 +43,7 @@ from radar_ui import Radar
 from smart_ui import Smart
 from theme import Theme
 from toolbox_ui import Toolbox
+from voyage_ui import Voyage
 from toolkit import Toolkit
 from widgets import (Card, DaysChart, HoursChart, MiniWindow, Notice,
                      SpeedChart, TopChart)
@@ -61,7 +62,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
+class App(Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
@@ -479,6 +480,53 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             up += sent
         return current, down, up
 
+    def run_steps(self, elapsed, current, down, up):
+        """Everything done once a second. A step that fails is written to the
+        error log; the steps after it and the saving still happen."""
+        def rates():
+            self.speed = {k: v / elapsed for k, v in current.items()}
+            self.samples.append((down / elapsed, up / elapsed))
+
+        steps = [
+            lambda: self.session_step(elapsed),
+            self.upload_step,
+            self.big_download_step,
+            lambda: self.download_step(elapsed),
+            lambda: self.comfort_step(elapsed),
+            rates,
+            self.check_monitor,
+            self.check_firewall,
+            self.check_limits,
+            self.check_pauses,
+            self.schedule_step,
+            self.focus_step,
+            lambda: self.home_step(elapsed),
+            self.network_step,
+            self.payment_step,
+            self.milestone_step,
+            self.budget_step,
+            self.weekly_step,
+            self.later_step,
+            self.unusual_step,
+            self.device_step,
+            self.notify_step,
+            self.cover_new_paths,
+            lambda: self.auto_step(elapsed),
+            self.priority_step,
+            self.check_total,
+            self.saver_step,
+            self.update_step,
+            self.speed_daily_step,
+            self.online_step,
+            self.norm_step,
+            self.digest_step,
+        ]
+        for step in steps:
+            try:
+                step()
+            except Exception:  # one broken feature must not stop the others
+                self.report_error(*sys.exc_info())
+
     def tick(self):
         try:
             # First: a failing step below must not hold back finished work.
@@ -488,39 +536,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             elapsed = max(now - self.last, 0.1)
             self.last = now
             current, down, up = self.collect()
-            self.session_step(elapsed)
-            self.upload_step()
-            self.big_download_step()
-            self.download_step(elapsed)
-            self.comfort_step(elapsed)
-            self.speed = {k: v / elapsed for k, v in current.items()}
-            self.samples.append((down / elapsed, up / elapsed))
-            self.check_monitor()
-            self.check_firewall()
-            self.check_limits()
-            self.check_pauses()
-            self.schedule_step()
-            self.focus_step()
-            self.home_step(elapsed)
-            self.network_step()
-            self.payment_step()
-            self.milestone_step()
-            self.budget_step()
-            self.weekly_step()
-            self.later_step()
-            self.unusual_step()
-            self.device_step()
-            self.notify_step()
-            self.cover_new_paths()
-            self.auto_step(elapsed)
-            self.priority_step()
-            self.check_total()
-            self.saver_step()
-            self.update_step()
-            self.speed_daily_step()
-            self.online_step()
-            self.norm_step()
-            self.digest_step()
+            self.run_steps(elapsed, current, down, up)
             # Before the drawing: a failure there must not stop the saving.
             if now - self.saved > 30:
                 self.remember_ui()
@@ -1465,12 +1481,14 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         button(row, "Замеры в CSV…", self.save_speed_csv)
         button(row, "Конвертер скорости…", self.ask_converter)
         button(row, "Для чего хватит?", self.show_enough)
+        button(row, "Пинг по регионам", self.check_regions)
         row = group("Провайдер")
         button(row, "Скорость по тарифу…", self.ask_tariff)
         button(row, "График замеров", self.show_speed_graph)
         button(row, "Отчёт для провайдера", self.show_provider_report)
         button(row, "Какой тариф нужен?", self.show_plan)
         button(row, "Когда интернет хуже?", self.show_times)
+        button(row, "Трафик в поездку…", self.ask_trip)
         row = group("Диагностика")
         button(row, "Проверить всё", self.check_all)
         button(row, "Тест стабильности", self.stability_test)
@@ -1522,6 +1540,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         button(row, "Уборка правил…", self.clean_rules)
         button(row, "Гостевая сеть: пароль и QR…", self.ask_guest)
         button(row, "QR из ссылки или текста…", self.ask_qr)
+        button(row, "Файл на телефон…", self.send_file)
 
         self.show_route_group(self.route_group)
 
@@ -1937,6 +1956,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
             pass  # cosmetic: must never stop the exit below
         try:
             self.close_more()
+            self.stop_share()
             self.cancel_power()
             self.stop_waiting()
             self.end_auto()

@@ -1,6 +1,7 @@
 import ctypes as C
 import datetime
 import hashlib
+import http.client
 import http.server
 import io
 import json
@@ -51,6 +52,7 @@ import tools
 import update
 import watch
 import winnet
+import voyage
 import wlan
 
 
@@ -4507,6 +4509,145 @@ class AdviceTests(unittest.TestCase):
         self.assertIn("не видно",
                       text("192.168.1.2", "192.168.1.1", "5.6.7.8", "10.0.0.1"))
         self.assertIn("нельзя", text("192.168.1.2", "192.168.1.1", None))
+
+
+class Version29Tests(unittest.TestCase):
+    """Regions, trips, suggested limits, history from CSV and a file to a
+    phone."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+        self.store = core.Store(os.path.join(folder.name, "s.json"))
+
+    def test_regions_are_sorted_and_silent_ones_listed(self):
+        asked = []
+
+        def probe(host):
+            asked.append(host)
+            return None if "us-" in host else (20 if "north" in host else 90)
+
+        found = voyage.region_delays(
+            probe, (("A", "eu-central-1"), ("B", "eu-north-1"),
+                    ("C", "us-east-1")), tries=3)
+        self.assertEqual(found, [("A", 90), ("B", 20), ("C", None)])
+        self.assertEqual(sum("us-" in host for host in asked), 1)
+        lines = voyage.region_lines(found)
+        self.assertIn("B — 20 мс", lines[0])
+        self.assertTrue(any("C — не ответил" in line for line in lines))
+        self.assertEqual(len(voyage.region_lines([("A", None)])), 1)
+
+    def test_trip(self):
+        self.assertEqual(voyage.parse_hours("1 0,5")[:3], [1.0, 0.5, 0.0])
+        for text in ("", "a", "-1", "25", "20 20", "0 0", "nan", "1 " * 8):
+            self.assertIsNone(voyage.parse_hours(text), text)
+        lines = voyage.trip_lines(10, voyage.parse_hours("0 1"))
+        self.assertTrue(any("пакет от 2 ГБ" in line for line in lines))
+
+    def test_suggested_limits(self):
+        for day, size in ((1, 200), (2, 400), (3, 4000), (0, 9999)):
+            date = f"2026-05-{10 - day:02d}"
+            for name in ("a.exe", "b.exe", "svchost.exe", core.UNKNOWN):
+                self.store.add(name, 0, size * 1024 * 1024, day=date)
+        self.store.set_limit("b.exe", 5, False)
+        self.assertEqual(voyage.suggest_limits(self.store, "2026-05-10"),
+                         [("a.exe", 600, 400 * 1024 * 1024)])
+
+    def test_history_comes_back_from_csv_once(self):
+        self.store.add("=a.exe", 1, 2, day="2026-05-01")
+        self.store.add("б.exe", 3, 4, day="2026-05-02")
+        path = os.path.join(self.folder, "h.csv")
+        self.store.export_csv(path)
+        other = core.Store(os.path.join(self.folder, "o.json"))
+        days, bad = voyage.read_history(path, "2026-05-03")
+        self.assertEqual(bad, 0)
+        self.assertEqual(voyage.merge_history(other, days), 2)
+        self.assertEqual(voyage.merge_history(other, days), 0)
+        self.assertEqual(other.data["days"], self.store.data["days"])
+        self.assertEqual(other.data["archive"], {"2026-05": [4, 6]})
+
+    def test_merge_keeps_the_larger_figures_and_the_newest_days(self):
+        self.store.add("a.exe", 10, 1, day="2026-05-01")
+        added = voyage.merge_history(
+            self.store, {"2026-05-01": {"a.exe": [5, 7]},
+                         "2020-01-01": {"a.exe": [1, 1]}})
+        self.assertEqual(self.store.data["days"]["2026-05-01"]["a.exe"],
+                         [10, 7])
+        self.assertEqual(added, 2)
+        many = {(datetime.date(2026, 1, 1)
+                 + datetime.timedelta(days=i)).isoformat(): {"a.exe": [1, 1]}
+                for i in range(100)}
+        voyage.merge_history(self.store, many)
+        self.store.save()  # drops what is beyond the days that are kept
+        self.assertEqual(len(self.store.data["days"]), core.KEEP_DAYS)
+
+    def test_bad_csv(self):
+        path = os.path.join(self.folder, "h.csv")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("date;program;received_bytes;sent_bytes\n"
+                    "2026-05-01;a;1;2\nbroken\n2999-01-01;a;1;2\n"
+                    "2026-05-01;b;-1;2\n")
+        self.assertEqual(voyage.read_history(path, "2026-05-03"),
+                         ({"2026-05-01": {"a": [2, 1]}}, 3))
+        for content in (b"a;b\n1;2\n", b"\xff\xfe\x00bad"):
+            with open(path, "wb") as f:
+                f.write(content)
+            with self.assertRaises(ValueError):
+                voyage.read_history(path)
+
+    def test_home_addresses(self):
+        for address in ("192.168.0.5", "10.1.2.3", "172.16.0.1"):
+            self.assertTrue(voyage.home_address(address), address)
+        for address in ("8.8.8.8", "127.0.0.1", "169.254.1.1", "0.0.0.0",
+                        "x"):
+            self.assertFalse(voyage.home_address(address), address)
+
+    def test_one_file_is_shared_until_stopped(self):
+        path = os.path.join(self.folder, "фото 1.jpg")
+        with open(path, "wb") as f:
+            f.write(b"picture" * 1000)
+        share = voyage.FileShare(path, "127.0.0.1")
+        self.addCleanup(share.stop)
+        host, port = share.url[7:].split("/")[0].split(":")
+        token = share.url[share.url.index("/", 7):]
+
+        def get(address):
+            client = http.client.HTTPConnection(host, int(port), timeout=5)
+            self.addCleanup(client.close)
+            client.request("GET", address)
+            reply = client.getresponse()
+            return reply.status, reply.read(), reply.headers
+
+        status, body, headers = get(token)
+        self.assertEqual((status, body), (200, b"picture" * 1000))
+        self.assertIn("%D1%84", headers["Content-Disposition"])
+        for address in ("/", token + "x", "/../s.json"):
+            self.assertEqual(get(address)[0], 404)
+        share.stop()
+        share.stop()  # twice is fine
+        self.assertFalse(share.open)
+        with self.assertRaises(OSError):
+            get(token)
+
+
+class Version29WindowTests(unittest.TestCase):
+    setUp, open, destroy = (Version19Tests.setUp, Version19Tests.open,
+                            Version19Tests.destroy)
+
+    def test_one_failing_step_does_not_stop_the_others(self):
+        ran = []
+        with mock.patch.object(self.app, "check_limits",
+                               side_effect=RuntimeError("boom")), \
+                mock.patch.object(self.app, "digest_step",
+                                  lambda: ran.append(1)), \
+                mock.patch.object(self.app, "report_error") as report:
+            self.app.saved = float("-inf")
+            self.app.root.after_cancel(self.app.after_id)
+            self.app.tick()
+        self.assertEqual(ran, [1])
+        self.assertGreater(self.app.saved, 0)
+        report.assert_called_once()
 
 
 if __name__ == "__main__":

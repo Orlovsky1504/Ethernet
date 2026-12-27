@@ -3,6 +3,7 @@
 It adds and removes a firewall rule and changes the update sharing policy
 (then restores it), so it is meant for CI or a test machine.
 """
+import datetime
 import os
 import shutil
 import socket
@@ -23,6 +24,7 @@ import main
 import outlook
 import speed
 import toolbox
+import voyage
 import winnet
 import wlan
 from etw import TrafficMonitor
@@ -509,6 +511,33 @@ with tempfile.TemporaryDirectory() as folder:
         check(not errors, f"tools of 1.27 ({errors})")
         app.store.export_csv(os.path.join(folder, "history.csv"))
         step("CSV export")
+        # 1.29: history back from the file, a file for a phone, suggestions.
+        days, bad = voyage.read_history(os.path.join(folder, "history.csv"))
+        check(not bad and voyage.merge_history(app.store, days) == 0,
+              "history read back from CSV")
+        address = voyage.local_address()
+        check(address, f"address in the local network ({address})")
+        share = voyage.FileShare(os.path.join(folder, "history.csv"), address)
+        try:
+            direct = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}))
+            with direct.open(share.url, timeout=20) as reply:
+                check(reply.read().startswith(b"\xef\xbb\xbfdate;"),
+                      "a file is served to the network")
+        finally:
+            share.stop()
+        # Without anything to offer a message box would wait for a click.
+        app.store.data["days"].update({
+            (datetime.date.today() - datetime.timedelta(days=back)).isoformat():
+            {"tg smoke.exe": [0, 500 * 1024 * 1024]} for back in (1, 2, 3)})
+        app.show_suggested_limits()
+        check(app.limits_window.winfo_exists(), "limits are suggested")
+        app.limits_window.destroy()
+        app.show_page("route")
+        app.show_route_group("Дом и сеть")
+        root.update()
+        check(voyage.connect_ms("127.0.0.1", 1, 0.5) is None
+              and not errors, f"tools of 1.29 ({errors})")
     finally:
         app.close()
 
