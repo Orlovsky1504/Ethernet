@@ -13,12 +13,14 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import core
 import insight
+import layout
 import speed
 import update
 import watch
 import winnet
 import wlan
 from assist_ui import Assist
+from atlas_ui import Atlas
 from advice_ui import Advice
 from auto import AutoLimit
 from bonus_ui import Bonus
@@ -68,7 +70,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
+class App(Atlas, Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
@@ -126,6 +128,7 @@ class App(Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Pr
         self.init_places()
         self.init_mobile()
         self.init_finishing()
+        self.init_atlas()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -322,15 +325,15 @@ class App(Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Pr
         bar.pack(fill="x", pady=(0, px(4)))
         self.layout_shown = None  # new widgets: nothing is placed yet
         self.fit_layout()
-        ttk.Label(bar, text="Поиск", style="Muted.TLabel").pack(side="left")
+        ttk.Label(bar, text="Поиск", style="Muted.TLabel")
         self.search_entry = ttk.Entry(bar, textvariable=self.search, width=14)
-        self.search_entry.pack(side="left", padx=px(8))
         self.search_entry.bind("<Escape>", lambda _: self.search.set(""))
-        for text, command in (("Разблокировать всё", self.unblock_all),
-                              ("Снять все паузы", self.lift_pauses),
-                              ("Освободить канал", self.free_channel)):
-            ttk.Button(bar, text=text, command=command).pack(
-                side="right", padx=(px(8), 0))
+        buttons = [
+            ttk.Button(bar, text=text, command=command)
+            for text, command in (("Освободить канал", self.free_channel),
+                                  ("Снять все паузы", self.lift_pauses),
+                                  ("Разблокировать всё", self.unblock_all))]
+        layout.fit_row(bar, bar.winfo_children()[:2], buttons, px(8))
 
         # Packed before the table so a small window never hides the buttons.
         actions = ttk.Frame(frame)
@@ -389,16 +392,19 @@ class App(Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Pr
 
     def build_history(self, frame):
         px = self.theme.px
-        self.heading(frame, "История", f"Хранятся последние {core.KEEP_DAYS} дня на этом компьютере.")
-        # Beside the title: the rows below have no room left on small screens.
-        dates = ttk.Frame(frame)
-        dates.place(relx=1.0, y=0, anchor="ne")
-        for text, command in (("Где сэкономить…", self.show_savings),
-                              ("Серия…", self.show_streak),
-                              ("Сравнить дни…", self.ask_compare),
-                              ("Расход за даты…", self.ask_period)):
-            ttk.Button(dates, text=text, width=0, command=command).pack(
-                side="left", padx=(px(8), 0))
+        top = ttk.Frame(frame)
+        top.pack(fill="x")
+        title = ttk.Label(top, text="История", style="Title.TLabel")
+        dates = [
+            ttk.Button(top, text=text, width=0, command=command)
+            for text, command in (("Расход за даты…", self.ask_period),
+                                  ("Сравнить дни…", self.ask_compare),
+                                  ("Серия…", self.show_streak),
+                                  ("Где сэкономить…", self.show_savings))]
+        layout.fit_row(top, [title], dates, px(8))
+        ttk.Label(frame, style="Muted.TLabel", text=(
+            f"Хранятся последние {core.KEEP_DAYS} дня на этом компьютере.")
+        ).pack(anchor="w", pady=(0, px(12)))
         bar = ttk.Frame(frame)
         bar.pack(fill="x", pady=(0, px(10)))
         self.period = {}
@@ -407,28 +413,27 @@ class App(Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Pr
             self.period[days] = ttk.Button(
                 bar, text=title, width=0,
                 command=lambda d=days: self.set_period(d))
-            self.period[days].pack(side="left", padx=(0, px(8)))
-        ttk.Button(bar, text="Экспорт в CSV…",
-                   command=self.export).pack(side="right")
-        ttk.Button(bar, text="Отчёт…", command=self.export_report).pack(
-            side="right", padx=(0, px(8)))
-        ttk.Button(bar, text="Сводка в буфер",
-                   command=self.copy_summary).pack(
-                       side="right", padx=(0, px(8)))
+        exports = [
+            ttk.Button(bar, text=text, command=command)
+            for text, command in (("Сводка в буфер", self.copy_summary),
+                                  ("Отчёт…", self.export_report),
+                                  ("Экспорт в CSV…", self.export))]
+        layout.fit_row(bar, list(self.period.values()), exports, px(8))
         self.period_total = ttk.Label(frame, style="Muted.TLabel")
         self.period_total.pack(fill="x", pady=(0, px(4)))
         self.period_total.bind("<Configure>", lambda event:
                                event.widget.config(wraplength=event.width))
         summary = ttk.Frame(frame)
         summary.pack(fill="x", pady=(0, px(6)))
-        for text, command in (("Рекорды…", self.show_records),
-                              ("Дни недели…", self.show_weekdays),
-                              ("Категории…", self.show_kinds),
-                              ("Календарь…", self.show_calendar),
-                              ("По месяцам…", self.show_months),
-                              ("Что выросло…", self.show_growth)):
-            ttk.Button(summary, text=text, command=command, width=0).pack(
-                side="right", padx=(self.theme.px(4), 0))
+        more = [
+            ttk.Button(summary, text=text, command=command, width=0)
+            for text, command in (("Что выросло…", self.show_growth),
+                                  ("По месяцам…", self.show_months),
+                                  ("Календарь…", self.show_calendar),
+                                  ("Категории…", self.show_kinds),
+                                  ("Дни недели…", self.show_weekdays),
+                                  ("Рекорды…", self.show_records))]
+        layout.fit_row(summary, right=more, gap=px(4))
         self.days_chart = DaysChart(frame, self.theme, 160)
         self.days_chart.pack(fill="x", pady=(0, px(8)))
         self.days_chart.on_pick = self.pick_day
@@ -438,6 +443,16 @@ class App(Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Pr
         self.top_chart.on_pick = self.reveal
         self.top_chart.configure(cursor="hand2")
         self.top_chart.pack(fill="both", expand=True)
+
+        def fit(event):
+            # A low window: smaller charts, so that all three stay in sight.
+            low = event.height < px(640)
+            for chart, height in ((self.days_chart, 100 if low else 160),
+                                  (self.hours_chart, 64 if low else 90)):
+                if int(chart.cget("height")) != px(height):
+                    chart.configure(height=px(height))
+
+        frame.bind("<Configure>", fit)
 
     def set_period(self, days):
         self.history_days = days
@@ -1070,6 +1085,9 @@ class App(Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Pr
             self.place_mini()
             self.root.withdraw()
             self.refresh_cards()
+            # For the parts of App: they cannot override show_mini() itself,
+            # App's own comes before theirs.
+            self.mini_opened()
 
     def hide_mini(self):
         if self.mini:
@@ -1472,11 +1490,14 @@ class App(Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Pr
     def build_route(self, frame):
         px = self.theme.px
         self.heading(frame, "Подключение", "DNS программа не меняет.")
-        ttk.Label(frame, wraplength=px(720), justify="left", text=(
+        about = ttk.Label(frame, justify="left", text=(
             "Проверяет каждое подключение с интернетом (кабель, Wi-Fi, телефон) "
             "и может сделать лучшее основным. MTU подбирает размер пакета без "
             "фрагментации. Маршруты у провайдера программа изменить не может. "
-            "При включённом VPN сначала отключите его.")).pack(anchor="w")
+            "При включённом VPN сначала отключите его."))
+        about.pack(fill="x")
+        about.bind("<Configure>", lambda event:
+                   event.widget.config(wraplength=min(event.width, px(720))))
         # One group of tools at a time: the results keep most of the height.
         tabs = ttk.Frame(frame)
         tabs.pack(fill="x", pady=(px(10), 0))
@@ -1578,14 +1599,14 @@ class App(Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Pr
         bottom = ttk.Frame(frame)
         bottom.pack(side="bottom", fill="x", pady=(px(12), 0))
         self.p2p_button = ttk.Button(bottom, command=self.p2p)
-        self.p2p_button.pack(side="left")
         self.update_p2p_button()
-        for text, command in (
-                ("Очистить", self.clear_log),
+        results = [
+            ttk.Button(bottom, text=text, command=command, width=0)
+            for text, command in (
+                ("Копировать", lambda: self.copy_widget(self.log)),
                 ("Сохранить…", self.save_log),
-                ("Копировать", lambda: self.copy_widget(self.log))):
-            ttk.Button(bottom, text=text, command=command, width=0).pack(
-                side="right", padx=(px(8), 0))
+                ("Очистить", self.clear_log))]
+        layout.fit_row(bottom, [self.p2p_button], results, px(8))
         c = self.theme.c
         self.log = tk.Text(frame, state="disabled", wrap="word", height=4,
                            font=(self.theme.mono, 10), background=c["card"],

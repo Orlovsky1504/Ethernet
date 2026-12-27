@@ -175,8 +175,7 @@ class Mobile:
         if self.mini:
             self.mini.attributes("-alpha", self.mini_alpha() / 100)
 
-    def show_mini(self):
-        super().show_mini()
+    def mini_opened(self):
         self.apply_mini_alpha()
 
     def set_mini_alpha(self, percent):

@@ -13,6 +13,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 import auto
 import core
 import game
+import layout
 import watch
 import winnet
 import wlan
@@ -669,8 +670,8 @@ class Game:
             made = []
             for text, command in buttons:
                 button = ttk.Button(bar, text=text, command=command)
-                button.pack(side="left", padx=(0, px(8)))
                 made.append(button)
+            layout.fit_row(bar, made, gap=px(8))
             return made
 
         row((("Мои игры…", self.show_my_games),
