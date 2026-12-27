@@ -25,7 +25,10 @@ import analysis
 import assist
 import bonus
 import bonus_ui
+import atlas
+import atlas_ui
 import core
+import layout
 import guard
 import outlook
 import helpers
@@ -5434,6 +5437,108 @@ class Version134Tests(unittest.TestCase):
         with mock.patch.object(app.root, "state", return_value="iconic"):
             app.mini_if_minimized()
         self.assertIsNotNone(app.mini)
+
+
+class Version135Tests(unittest.TestCase):
+    """The overview tools and the wrapping rows of 1.35."""
+
+    setUp, open, destroy = (Version19Tests.setUp, Version19Tests.open,
+                            Version19Tests.destroy)
+
+    def test_catalog_of_all_programs(self):
+        data = {"days": {"2026-01-02": {"b.exe": [0, 10], "a.exe": [1, 1]},
+                         "2026-01-05": {"a.exe": [50, 50], "z.exe": [0, 0]}}}
+        rows = atlas.catalog(data)
+        self.assertEqual([r["name"] for r in rows], ["a.exe", "b.exe"])
+        self.assertEqual(rows[0], {
+            "name": "a.exe", "first": "2026-01-02", "last": "2026-01-05",
+            "days": 2, "total": 102, "average": 51})
+        rows[0]["name"] = "=cmd"
+        self.assertIn("'=cmd;2026-01-02", atlas.catalog_csv(rows))
+
+    def test_unusual_days_leave_today_out(self):
+        mb = 1024 ** 2
+        days = {f"2026-01-{n:02d}": {"a.exe": [0, 100 * mb]}
+                for n in range(1, 8)}
+        days["2026-01-08"] = {"big.exe": [0, 900 * mb]}
+        days["2026-01-09"] = {"big.exe": [0, 9000 * mb]}
+        usual, found = atlas.unusual_days({"days": days}, "2026-01-09")
+        self.assertEqual(usual, 100 * mb)
+        self.assertEqual(found, [("2026-01-08", 900 * mb,
+                                  [("big.exe", 900 * mb)])])
+        self.assertIsNone(atlas.unusual_days({"days": days}, "2026-01-05"))
+
+    def test_night_over_midnight(self):
+        hours = [1] * 24
+        data = {"hours": {"2026-01-02": hours, "2025-01-01": hours}}
+        self.assertEqual(atlas.night_usage(data, 23, 7, "2026-01-03"),
+                         [("2026-01-02", 8, 24)])
+        self.assertEqual(atlas.night_usage(data, 0, 7, "2026-01-03"),
+                         [("2026-01-02", 7, 24)])
+        self.assertIn("не записан", atlas.night_lines({}, 0, 7)[-1])
+
+    def test_size_of_a_folder_and_its_time(self):
+        with tempfile.TemporaryDirectory() as folder:
+            os.mkdir(os.path.join(folder, "in"))
+            for name, size in (("a", 10), (os.path.join("in", "b"), 5)):
+                with open(os.path.join(folder, name), "wb") as f:
+                    f.write(b"x" * size)
+            self.assertEqual(atlas.path_size(folder), (15, 2, True))
+            self.assertFalse(atlas.path_size(folder, limit=1)[2])
+            with self.assertRaises(OSError):
+                atlas.path_size(os.path.join(folder, "none"))
+        data = {"upload_tests": [[0, 8.0, "s"]]}
+        text = "\n".join(atlas.transfer_lines(data, 600_000_000, 1))
+        self.assertIn("Отправить (последний замер 8 Мбит/с): 10 мин", text)
+        self.assertIn("Скачать (замера ещё не было)", text)
+
+    def test_windows_of_the_new_tools(self):
+        app = self.app
+        app.store.add("a.exe", 1, 1000)
+        app.store.add("b.exe", 1, 10)
+        app.show_catalog()
+        self.assertEqual(app.catalog_tree.get_children(), ("a.exe", "b.exe"))
+        app.sort_catalog("name")
+        app.sort_catalog("name")
+        self.assertEqual(app.catalog_tree.get_children(), ("b.exe", "a.exe"))
+        app.catalog_query.set("A.")
+        self.assertEqual(app.catalog_tree.get_children(), ("a.exe",))
+        app.show_unusual_days()
+        for text, expected in (("22:00-06:00", (22, 6)),
+                               ("22:30-06:00", (22, 6))):
+            with mock.patch.object(atlas_ui.simpledialog, "askstring",
+                                   return_value=text), \
+                    mock.patch.object(atlas_ui.messagebox, "showerror"):
+                app.ask_night()
+            self.assertEqual(app.night, expected, text)
+        titles = [title for title, _ in app.functions()]
+        for title, _ in app.atlas_functions():
+            self.assertIn(title, titles)
+
+    def test_mini_window_has_a_menu(self):
+        app = self.app
+        app.show_mini()
+        self.assertTrue(app.mini.bind("<Button-3>"))
+        menu = app.build_mini_menu()
+        menu.invoke("Развернуть")
+        self.assertIsNone(app.mini)
+
+    def test_the_chosen_opacity_holds_for_a_new_mini_window(self):
+        app = self.app
+        app.store.data["mini_alpha"] = 60
+        with mock.patch.object(main.MiniWindow, "attributes") as attributes:
+            app.show_mini()
+        attributes.assert_called_with("-alpha", 0.6)
+
+    def test_a_narrow_row_wraps(self):
+        sizes = [(100, 20)], [(100, 30), (100, 30)]
+        places, height = layout.arrange(*sizes, 500, 10)
+        self.assertEqual(places, [(0, 5), (290, 0), (400, 0)])
+        self.assertEqual(height, 30)
+        places, height = layout.arrange(*sizes, 250, 10)
+        self.assertEqual(places, [(0, 5), (110, 0), (0, 35)])
+        self.assertEqual(height, 65)
+        self.assertEqual(layout.arrange([], [], 100, 10), ([], 0))
 
 
 if __name__ == "__main__":

@@ -689,6 +689,19 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         root.update()
         check(abs(float(app.mini.attributes("-alpha")) - 0.6) < 0.01,
               "the mini window is see-through")
+        app.hide_mini()
+        app.show_mini()
+        root.update()
+        check(abs(float(app.mini.attributes("-alpha")) - 0.6) < 0.01,
+              "a new mini window keeps the chosen opacity")
+        check(app.build_mini_menu().index("end") >= 4,
+              "the menu of the mini window")
+        app.hide_mini()
+        app.show_catalog()
+        app.show_night()
+        app.show_unusual_days()
+        root.update()
+        check(app.catalog_tree.winfo_exists(), "the windows of 1.35")
         app.set_metered(network, False)
     finally:
         app.unblock("onedrive.exe")
