@@ -1,5 +1,7 @@
 """Rows of controls that wrap instead of being cut off by a narrow window or
-a large size of the interface."""
+a large size of the interface, and a page that scrolls when it is too low."""
+import tkinter as tk
+from tkinter import ttk
 
 
 def arrange(left, right, width, gap):
@@ -62,3 +64,58 @@ def fit_row(row, left=(), right=(), gap=8):
         control.bind("<Configure>", lambda _: place(row.winfo_width()),
                      add="+")
     place(row.winfo_width())
+
+
+def scrollable(parent, background):
+    """A frame that fills the parent. While its content is higher than that,
+    a scroll bar appears, instead of the content being cut off."""
+    canvas = tk.Canvas(parent, highlightthickness=0, borderwidth=0,
+                       background=background, width=1, height=1)
+    bar = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=bar.set, yscrollincrement=24)
+    canvas.pack(side="left", fill="both", expand=True)
+    inner = ttk.Frame(canvas)
+    item = canvas.create_window(0, 0, window=inner, anchor="nw")
+
+    def fit(_=None):
+        for child in inner.winfo_children():
+            if not getattr(child, "watched", False):
+                child.watched = True  # its height changes with the width
+                child.bind("<Configure>", fit, add="+")
+        width, low = canvas.winfo_width(), canvas.winfo_height()
+        needed = inner.winfo_reqheight()
+        height = max(needed, low)
+        canvas.itemconfigure(item, width=width, height=height)
+        canvas.configure(scrollregion=(0, 0, width, height))
+        if needed > low > 1:
+            if not bar.winfo_manager():
+                bar.pack(side="right", fill="y", before=canvas)
+        elif bar.winfo_manager():
+            bar.pack_forget()
+            canvas.yview_moveto(0)
+
+    def turn(delta):
+        if bar.winfo_manager():
+            canvas.yview_scroll(-1 if delta > 0 else 1, "units")
+
+    canvas.turn = turn
+    canvas.bind("<Configure>", fit)
+    inner.bind("<Configure>", fit)
+    # Events of every widget inside reach the window too. One binding for
+    # each window: the pages are built again with another theme or size.
+    window = canvas.winfo_toplevel()
+    if not getattr(window, "wheel_bound", False):
+        window.wheel_bound = True
+        window.bind("<MouseWheel>", _wheel, add="+")
+    inner.fit = fit
+    return inner
+
+
+def _wheel(event):
+    widget = event.widget
+    while isinstance(widget, tk.Misc):
+        turn = getattr(widget, "turn", None)
+        if turn:
+            turn(event.delta)
+            return
+        widget = widget.master

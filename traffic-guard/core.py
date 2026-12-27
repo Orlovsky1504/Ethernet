@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.36.0"
+VERSION = "1.37.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 NAMELESS = "(без имени)"  # a program saved under an empty name
@@ -159,7 +159,9 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "metered_month", "metered_month_warned", "battery_saver",
          "weak_signal_alert", "open_network_alert", "mini_alpha",
          "hotspot_told", "zoom", "mini_on_minimize", "silent_alerts",
-         "seen_version", "title_speed", "week_limit", "week_warned", "mark")
+         "seen_version", "title_speed", "week_limit", "week_warned", "mark",
+         "app_period_limits", "app_period_warned", "period_seen",
+         "period_report", "quiet_until")
 ZOOMS = (90, 100, 115, 130, 150)  # per cent, the size of the interface
 MINI_ALPHAS = (100, 93, 80, 60)  # per cent the mini window is opaque
 
@@ -520,6 +522,23 @@ def clean_state(loaded):
         data["mark"] = {"time": mark["time"], "day": mark["day"], "seen": {
             n: c for n, c in mark["seen"].items() if isinstance(c, list)
             and len(c) == 2 and all(map(_count, c))}}
+    if "app_period_limits" in loaded:
+        data["app_period_limits"] = section(
+            "app_period_limits",
+            lambda _, mb: _count(mb, MAX_LIMIT_MB) and mb)
+    if "app_period_warned" in loaded:
+        data["app_period_warned"] = section(
+            "app_period_warned", lambda _, v: (
+                isinstance(v, list) and len(v) == 2 and _is_date(v[0])
+                and _count(v[1], 100)))
+    seen = loaded.get("period_seen")
+    if (isinstance(seen, list) and len(seen) == 2 and _count(seen[0], 31)
+            and seen[0] and _is_date(seen[1])):
+        data["period_seen"] = seen
+    if isinstance(loaded.get("period_report"), bool):
+        data["period_report"] = loaded["period_report"]
+    if _count(loaded.get("quiet_until"), 2 ** 33):
+        data["quiet_until"] = loaded["quiet_until"]
     for key in ("p2p_before", "do_before"):
         if key in loaded and (loaded[key] is None or _count(loaded[key])):
             data[key] = loaded[key]
@@ -630,7 +649,9 @@ class Store:
                 | set(self.data.get("pinned", {}))
                 | set(self.data.get("watched_apps", {}))
                 | set(self.data.get("upload_caps", {}))
-                | set(self.data.get("later", {})) | self._priority_name())
+                | set(self.data.get("later", {}))
+                | set(self.data.get("app_period_limits", {}))
+                | self._priority_name())
 
     def _priority_name(self):
         rule = self.data.get("priority")

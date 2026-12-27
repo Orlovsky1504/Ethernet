@@ -29,6 +29,7 @@ import bonus
 import bonus_ui
 import atlas
 import atlas_ui
+import compass
 import core
 import layout
 import guard
@@ -5655,6 +5656,116 @@ class Version36Tests(unittest.TestCase):
                 "mark": {"time": 0, "day": "2026-01-05", "seen": {}}}
         overview.clear_history(data)
         self.assertNotIn("mark", data)
+
+
+class Version137Tests(unittest.TestCase):
+    """The tools and fixes of 1.37."""
+
+    setUp, open, destroy = (Version19Tests.setUp, Version19Tests.open,
+                            Version19Tests.destroy)
+
+    def store(self):
+        return core.Store(os.path.join(tempfile.mkdtemp(), "s.json"))
+
+    def test_limit_of_a_program_for_the_period(self):
+        store = self.store()
+        mb = 1024 ** 2
+        store.data["app_period_limits"] = {"a.exe": 100}
+        store.add("a.exe", 0, 500 * mb, day="2025-12-31")  # the period before
+        store.add("a.exe", 0, 85 * mb, day="2026-01-02")
+        self.assertEqual(compass.period_used(store, "a.exe", "2026-01-02"),
+                         85 * mb)
+        self.assertEqual(compass.app_notices(store, "2026-01-02"),
+                         [("a.exe", 80, 100)])
+        self.assertEqual(compass.app_notices(store, "2026-01-02"), [])
+        store.add("a.exe", 0, 20 * mb, day="2026-01-03")
+        self.assertEqual(compass.app_notices(store, "2026-01-03"),
+                         [("a.exe", 100, 100)])
+        self.assertEqual(compass.app_notices(store, "2026-02-03"), [])
+        self.assertIn("a.exe", store.names("2026-01-09"))
+
+    def test_every_limit_the_fullest_first(self):
+        store = self.store()
+        store.add("a.exe", 0, 50 * 1024 ** 2, day="2026-01-07")
+        store.set_total_limit(200)
+        store.set_limit("a.exe", 50, False)
+        rows = compass.all_limits(store, 0, "2026-01-07")
+        self.assertEqual([r[0] for r in rows], ["app_day", "day"])
+        self.assertIn("превышен на", compass.limit_text(rows[0][3], rows[0][4]))
+
+    def test_the_period_that_ended(self):
+        store = self.store()
+        self.assertIsNone(compass.previous_period(store, "2026-02-01"))
+        store.add("a.exe", 1, 2, day="2026-01-05")
+        store.add("a.exe", 100, 200, day="2026-02-01")
+        found = compass.previous_period(store, "2026-02-01")
+        self.assertEqual((found["start"], found["end"], found["sent"]),
+                         ("2026-01-01", "2026-01-31", 1))
+        self.assertFalse(found["complete"])
+        self.assertFalse(compass.period_changed(store, "2026-01-31"))
+        self.assertTrue(compass.period_changed(store, "2026-02-01"))
+        self.assertFalse(compass.period_changed(store, "2026-02-02"))
+        store.set_month_limit(0, 15)  # another first day is no news
+        self.assertFalse(compass.period_changed(store, "2026-02-02"))
+
+    def test_today_against_the_usual_day(self):
+        store = self.store()
+        for day in ("2026-01-01", "2026-01-02", "2026-01-03"):
+            store.add("a.exe", 0, 100, day=day)
+        store.add("a.exe", 0, 900, day="2026-01-04")
+        store.add("new.exe", 0, 5000, day="2026-01-04")
+        self.assertEqual(compass.against_usual(store, "2026-01-04"),
+                         [("a.exe", 900, 100), ("new.exe", 5000, None)])
+
+    def test_quiet_for_a_while(self):
+        self.assertEqual(compass.quiet_left({"quiet_until": 160}, 100), 60)
+        self.assertEqual(compass.quiet_left({"quiet_until": 99}, 100), 0)
+        self.assertEqual(compass.quiet_left({"quiet_until": 10 ** 9}, 100), 0)
+        self.assertEqual(
+            compass.until_morning(datetime.datetime(2026, 1, 1, 23, 30)),
+            datetime.datetime(2026, 1, 2, 8, 0))
+        app = self.app
+        app.quiet_for(60)
+        self.assertTrue(app.quiet_now())
+        app.quiet_for(0)
+        self.assertFalse(app.quiet_now())
+
+    def test_new_settings_are_cleaned_and_saved(self):
+        clean = core.clean_state({
+            "app_period_limits": {"a.exe": 5, "b.exe": 0, "c.exe": True},
+            "period_seen": [0, "x"], "quiet_until": -1, "period_report": 1})
+        self.assertEqual(clean["app_period_limits"], {"a.exe": 5})
+        for key in ("period_seen", "quiet_until", "period_report"):
+            self.assertNotIn(key, clean)
+        self.assertIn("app_period_limits", tools.BACKUP_KEYS)
+        self.app.set_period_limit("a.exe", 7)
+        self.assertEqual(core.Store(self.state).data["app_period_limits"],
+                         {"a.exe": 7})
+        self.app.drop_rules("a.exe")
+        self.assertEqual(self.app.store.data["app_period_limits"], {})
+
+    def test_the_window_of_limits_is_updated_in_place(self):
+        app = self.app
+        app.store.set_total_limit(10)
+        app.show_limits()
+        row = app.limits_body.winfo_children()[0]
+        app.store.add("a.exe", 0, 1024 ** 2)
+        app.fill_limits()
+        self.assertEqual(app.limits_body.winfo_children(), [row])
+        titles = [title for title, _ in app.functions()]
+        for title, _ in app.compass_functions():
+            self.assertIn(title, titles)
+
+    def test_a_low_page_scrolls(self):
+        root = self.app.root
+        window = tk.Toplevel(root)
+        window.geometry("200x100")
+        inner = layout.scrollable(window, "black")
+        tk.Frame(inner, height=400, width=10).pack()
+        window.update()
+        inner.fit()
+        self.assertEqual(inner.master.cget("scrollregion").split()[-1], "400")
+        self.assertEqual(len(window.pack_slaves()), 2)  # with a scroll bar
 
 
 if __name__ == "__main__":
