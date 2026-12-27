@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.38.0"
+VERSION = "1.39.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 NAMELESS = "(без имени)"  # a program saved under an empty name
@@ -24,7 +24,9 @@ KEEP_EVENTS = 200
 EVENT_LENGTH = 300
 NOTE_LENGTH = 100
 FORECAST_DAYS = 3  # fewer days of data say too little about the rest
-WARN_SHARE = 0.8
+WARN_SHARE = 0.8      # the early warning, unless the user chose another
+WARN_CHOICES = (50, 70, 80, 90)  # per cent of a limit
+MAX_FAVORITES = 12
 
 PROTECTED = {
     "system", "svchost.exe", "lsass.exe", "services.exe", "wininit.exe",
@@ -81,6 +83,15 @@ def qos_policies(rule, active):
         return ()
     slowed = sorted(BACKGROUND - {rule["name"]}) if active else []
     return ((rule["name"], "priority"), *((n, "throttle") for n in slowed))
+
+
+def warn_percent(data):
+    """At how many per cent of a limit the early warning comes."""
+    return data.get("warn_percent", round(100 * WARN_SHARE))
+
+
+def warn_share(data):
+    return warn_percent(data) / 100
 
 
 def human(n):
@@ -170,7 +181,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "app_period_limits", "app_period_warned", "period_seen",
          "period_report", "quiet_until", "tray_off", "close_to_tray",
          "minimize_to_tray", "global_keys", "tray_told", "auto_day_limit",
-         "auto_day_limit_day")
+         "auto_day_limit_day", "warn_percent", "favorites",
+         "category_limits", "category_warned", "category_paused")
 ZOOMS = (90, 100, 115, 130, 150)  # per cent, the size of the interface
 MINI_ALPHAS = (100, 93, 80, 60)  # per cent the mini window is opaque
 
@@ -548,6 +560,28 @@ def clean_state(loaded):
         data["period_seen"] = seen
     if isinstance(loaded.get("period_report"), bool):
         data["period_report"] = loaded["period_report"]
+    percent = loaded.get("warn_percent")
+    if _count(percent, 100) and percent in WARN_CHOICES:
+        data["warn_percent"] = percent
+    if isinstance(loaded.get("favorites"), list):
+        data["favorites"] = [
+            t for t in loaded["favorites"] if isinstance(t, str) and t
+        ][:MAX_FAVORITES]
+    if "category_limits" in loaded:
+        data["category_limits"] = section(
+            "category_limits", lambda _, v: (
+                isinstance(v, dict) and _count(v.get("mb"), MAX_LIMIT_MB)
+                and v["mb"] > 0 and isinstance(v.get("pause"), bool)))
+    if "category_warned" in loaded:
+        data["category_warned"] = section(
+            "category_warned", lambda _, v: (
+                isinstance(v, list) and len(v) == 2 and _is_date(v[0])
+                and _count(v[1], 100)))
+    if "category_paused" in loaded:
+        data["category_paused"] = section(
+            "category_paused", lambda _, v: (
+                isinstance(v, list) and len(v) == 2 and isinstance(v[0], str)
+                and _count(v[1], 2 ** 33)))
     if _count(loaded.get("quiet_until"), 2 ** 33):
         data["quiet_until"] = loaded["quiet_until"]
     for key in ("p2p_before", "do_before"):
@@ -559,7 +593,8 @@ def clean_state(loaded):
 def _profile(value):
     """A saved set of rules and modes, cleaned like the settings themselves."""
     keys = ("limits", "total_limit", "schedules", "schedule_days",
-            "auto_rules", "upload_caps", "saver", "quiet", "auto_limit")
+            "auto_rules", "upload_caps", "saver", "quiet", "auto_limit",
+            "auto_day_limit")
     # Only known keys go in: a profile can never hold further profiles.
     clean = clean_state({k: value[k] for k in keys if k in value})
     return {k: clean[k] for k in keys if k in clean}
@@ -824,7 +859,8 @@ class Store:
         return mb
 
     def near_limits(self, day=None):
-        """[(key, mb)] newly past 80% of a limit but not yet over it.
+        """[(key, mb)] newly past the early warning share of a limit but
+        not yet over it.
 
         key is a program name, TOTAL or MONTH.
         """
@@ -840,7 +876,8 @@ class Store:
         result = []
         for key, used, mb, stamp in checks:
             limit = mb * 1024 * 1024
-            if mb and used >= WARN_SHARE * limit and warned.get(key) != stamp:
+            if (mb and used >= warn_share(self.data) * limit
+                    and warned.get(key) != stamp):
                 warned[key] = stamp
                 if used < limit:
                     result.append((key, mb))

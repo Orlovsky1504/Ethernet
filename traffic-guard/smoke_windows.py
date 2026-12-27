@@ -721,6 +721,20 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         root.update()
         check(app.limits_body.winfo_children(), "the windows of 1.37")
         app.set_period_limit("onedrive.exe", 0)
+        app.toggle_favorite("Обзор: всё важное на одном экране")
+        app.update_tray()
+        app.show_overview()
+        app.show_palette()
+        root.update()
+        check(app.overview_field.winfo_exists()
+              and app.palette_list.get(0).startswith("★ "),
+              "the overview and the favorites of 1.39")
+        app.palette_window.destroy()
+        app.set_category_limit(core.CLOUD, 1, False)
+        check(any(r[0] == "category" for r in app.limit_rows()),
+              "the limit of a category")
+        app.set_category_limit(core.CLOUD, 0, False)
+        app.toggle_favorite("Обзор: всё важное на одном экране")
         app.set_metered(network, False)
     finally:
         app.unblock("onedrive.exe")

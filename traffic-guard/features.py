@@ -119,10 +119,14 @@ class Features:
         return f"\nв день до {core.human(allowed)}"
 
     def update_title(self, down, up):
-        """A minimized window shows the speed on the taskbar."""
+        """A minimized window shows the speed on the taskbar; by choice of
+        the user it is shown always. The only place that sets the title."""
         title = f"TrafficGuard {core.VERSION}"
-        if self.root.state() == "iconic":
-            title += f"  ↓ {self.rate(down)}  ↑ {self.rate(up)}"
+        speeds = f"↓ {self.rate(down)}  ↑ {self.rate(up)}"
+        if self.store.data.get("title_speed"):
+            title += f" — {speeds}"
+        elif self.root.state() == "iconic":
+            title += f"  {speeds}"
         if self.root.title() != title:
             self.root.title(title)
 

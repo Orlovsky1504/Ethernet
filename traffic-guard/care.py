@@ -17,13 +17,14 @@ def budget_left(budget):
     return max(budget["mb"] * 1024 * 1024 - budget["used"], 0)
 
 
-def feed_budget(budget, size):
-    """Count the bytes. Returns "warn" once at 80%, "done" at 100%, else None."""
+def feed_budget(budget, size, share=core.WARN_SHARE):
+    """Count the bytes. Returns "warn" once at the early warning share,
+    "done" at 100%, else None."""
     budget["used"] += size
     limit = budget["mb"] * 1024 * 1024
     if budget["used"] >= limit:
         return "done"
-    if budget["used"] >= core.WARN_SHARE * limit and not budget["warned"]:
+    if budget["used"] >= share * limit and not budget["warned"]:
         budget["warned"] = True
         return "warn"
     return None

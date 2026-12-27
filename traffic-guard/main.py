@@ -51,6 +51,7 @@ from polish import Polish
 from priority import Priority
 from radar_ui import Radar
 from smart_ui import Smart
+from stars_ui import Stars
 from theme import Theme
 from toolbox_ui import Toolbox
 from voyage_ui import Voyage
@@ -73,8 +74,9 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
-          Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
+class App(Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
+          Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features,
+          Polish, More, Dashboard, Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
 
@@ -134,6 +136,7 @@ class App(Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, 
         self.init_atlas()
         self.init_beacon()
         self.init_compass()
+        self.init_stars()
         self.init_tray()
         root.report_callback_exception = self.report_error
         self.save_failed = False
@@ -589,6 +592,7 @@ class App(Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, 
             self.show_request_step,
             self.beacon_step,
             self.compass_step,
+            self.stars_step,
             self.tray_step,
         ]
         for step in steps:
@@ -807,8 +811,8 @@ class App(Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, 
         mb = self.store.data.get("total_limit")
         if mb:
             share = share_of_day = 100 * (sent + received) / (mb * 1024 * 1024)
-            color = ("danger" if share >= 100 else
-                     "warn" if share >= 80 else "text")
+            color = ("danger" if share >= 100 else "warn"
+                     if share >= core.warn_percent(self.store.data) else "text")
             self.cards["limit"].show(
                 f"{share:.0f}%", f"из {core.human(mb * 1024 * 1024)}"
                 + self.limit_pace_line(mb * 1024 * 1024, sent + received),
@@ -820,8 +824,8 @@ class App(Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, 
         if month["mb"]:
             quota = self.store.month_quota() * 1024 * 1024
             share = 100 * used / quota
-            color = ("danger" if share >= 100 else
-                     "warn" if share >= 80 else "text")
+            color = ("danger" if share >= 100 else "warn"
+                     if share >= core.warn_percent(self.store.data) else "text")
             self.cards["month"].show(
                 core.human(used),
                 f"{share:.0f}% из {core.human(quota)}"
@@ -1497,7 +1501,9 @@ class App(Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, 
             self.save()
             names = {core.TOTAL: "Общий лимит на день", core.MONTH: "Лимит на месяц"}
             self.alert("Лимит почти израсходован", "\n".join(
-                f"{names.get(key, key)}: больше 80% от {core.limit_size(mb)}." for key, mb in near))
+                f"{names.get(key, key)}: больше "
+                f"{core.warn_percent(self.store.data)}% от {core.limit_size(mb)}."
+                for key, mb in near))
 
     def p2p(self):
         try:
@@ -2037,6 +2043,7 @@ class App(Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, 
                 # The schedule pauses it again after the next start.
                 self.store.data.get("schedule_done", {}).pop(name, None)
                 self.store.data.get("saver_done", {}).pop(name, None)
+                self.store.data.get("category_paused", {}).pop(name, None)
                 self.store.data.get("focus", {}).get("paused", {}).pop(name, None)
                 self.store.data.get("solo", {}).get("paused", {}).pop(name, None)
                 error = self.unblock(name)

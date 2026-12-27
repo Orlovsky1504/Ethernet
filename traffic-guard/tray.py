@@ -27,11 +27,11 @@ def clip(text, length):
     return text if len(text) <= length else text[:length - 1] + "…"
 
 
-def level(shares):
+def level(shares, warn=core.WARN_SHARE):
     """"ok", "warn" or "over" for the shares (used / limit) of the limits."""
     worst = max(shares, default=0)
     return ("over" if worst >= 1
-            else "warn" if worst >= core.WARN_SHARE else "ok")
+            else "warn" if worst >= warn else "ok")
 
 
 def icon_pixels(state, size=SIZE):
@@ -145,8 +145,9 @@ class TrayIcon:
     ready: [(action, title, enabled)], action None for a line between.
     """
 
-    def __init__(self, menu, start=True):
+    def __init__(self, menu, start=True, visible=True):
         self.menu = menu
+        self.visible = visible  # False: the window serves the hotkeys only
         self.events = queue.Queue()  # actions chosen by the user
         self.tip, self.state = "TrafficGuard", "ok"
         self.added = False
@@ -214,7 +215,7 @@ class TrayIcon:
         return data
 
     def _notify(self, action, balloon=None):
-        if not self._window:
+        if not self._window or not self.visible:
             return False
         with self._lock:  # the icon thread adds it anew after Explorer
             data = self._data()
