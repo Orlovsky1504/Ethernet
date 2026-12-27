@@ -31,6 +31,7 @@ from handy import Handy
 from helpers_ui import Helpers
 from home_ui import Home
 from insights_ui import Insights
+from kit_ui import Kit
 from more import More
 from outlook_ui import Outlook
 from plus import Plus
@@ -60,7 +61,7 @@ def duration(seconds):
 
 class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
-          Outlook, Radar, Home, Care, Helpers):
+          Kit, Outlook, Radar, Home, Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
 
     def __init__(self, root, data_path=DATA):
@@ -365,8 +366,13 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         px = self.theme.px
         self.heading(frame, "История", f"Хранятся последние {core.KEEP_DAYS} дня на этом компьютере.")
         # Beside the title: the rows below have no room left on small screens.
-        ttk.Button(frame, text="Расход за даты…", width=0,
-                   command=self.ask_period).place(relx=1.0, y=0, anchor="ne")
+        dates = ttk.Frame(frame)
+        dates.place(relx=1.0, y=0, anchor="ne")
+        for text, command in (("Серия…", self.show_streak),
+                              ("Сравнить дни…", self.ask_compare),
+                              ("Расход за даты…", self.ask_period)):
+            ttk.Button(dates, text=text, width=0, command=command).pack(
+                side="left", padx=(px(8), 0))
         bar = ttk.Frame(frame)
         bar.pack(fill="x", pady=(0, px(10)))
         self.period = {}
@@ -1466,11 +1472,16 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         button(row, "Кто занял порт…", self.ask_port)
         button(row, "Открытые порты", self.show_open_ports)
         button(row, "Проверка защиты", self.check_safety)
+        button(row, "Прокси", self.check_proxy)
+        button(row, "Файл hosts", self.show_hosts)
+        button(row, "Для техподдержки", self.support_info)
         row = group("Серверы и сайты")
         button(row, "Пинг сервера…", self.ping_server)
         button(row, "Проверить порт…", self.check_port)
         button(row, "Проверить сайт…", self.check_site)
         button(row, "Маршрут…", self.trace_route)
+        button(row, "Калькулятор подсети…", self.ask_subnet)
+        button(row, "Проверить файл…", self.check_download)
         self.wait_button = button(row, "", self.toggle_waiting)
         self.update_wait_button()
         row = group("Настройка")
