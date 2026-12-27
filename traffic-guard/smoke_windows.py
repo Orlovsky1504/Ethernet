@@ -13,6 +13,7 @@ import time
 import tkinter as tk
 import urllib.request
 
+import advice
 import assist
 import bonus
 import bonus_ui
@@ -369,6 +370,16 @@ with tempfile.TemporaryDirectory() as folder:
         hop = winnet.trace_hop("127.0.0.1", "127.0.0.1", 4)
         check(hop[0] == "127.0.0.1" and hop[2], f"one step of a route ({hop})")
         own = winnet.adapters()[0]["ip"]
+        # 1.28: read-only checks. What they find depends on the network.
+        state = advice.portal_state()
+        check(state in advice.PORTAL_TEXT, f"sign-in page check ({state})")
+        hops = [winnet.trace_hop(own, "1.1.1.1", ttl)[0] for ttl in (1, 2)]
+        check(advice.nat_lines(own, hops), f"address translation ({hops})")
+        try:
+            offset, server = advice.clock_offset()
+            check(abs(offset) < 3600, f"clock against {server} ({offset:.1f} s)")
+        except OSError as error:  # UDP 123 may be closed here
+            print("skipped: clock check:", error)
         check(assist.wake("00-11-22-33-44-55", [own]) > 0, "wake packet sent")
         app.pause_later(name, 10)
         check(name in app.store.data["later"], "pause planned")

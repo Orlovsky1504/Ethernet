@@ -55,11 +55,23 @@ def _correction(data, length):
     return remainder
 
 
+# "The bytes that follow are UTF-8" (ECI 26). Without it a scanner guesses, and
+# may show Russian letters as Japanese ones. Plain ASCII needs no mark.
+UTF8_MARK = "0111" + "00011010"
+
+
+def _header(payload, version):
+    """The bits in front of the bytes of the text."""
+    mark = "" if payload.isascii() else UTF8_MARK
+    return mark + "0100" + format(len(payload),
+                                  "016b" if version >= 10 else "08b")
+
+
 def _codewords(payload, version, level):
     """Data and correction bytes, interleaved as they are placed."""
     ecc, blocks = BLOCKS[level][version - 1]
     room = TOTAL[version - 1] - ecc * blocks
-    bits = "0100" + format(len(payload), "016b" if version >= 10 else "08b")
+    bits = _header(payload, version)
     bits += "".join(format(byte, "08b") for byte in payload)
     bits += "0" * min(4, room * 8 - len(bits))
     bits += "0" * (-len(bits) % 8)
@@ -77,10 +89,12 @@ def _codewords(payload, version, level):
     return result + [check[i] for i in range(ecc) for check in checks]
 
 
-def capacity(version, level):
+def capacity(version, level, ascii_only=True):
     """Bytes of text that fit."""
     ecc, blocks = BLOCKS[level][version - 1]
     header = 4 + (16 if version >= 10 else 8)
+    if not ascii_only:
+        header += len(UTF8_MARK)
     return ((TOTAL[version - 1] - ecc * blocks) * 8 - header) // 8
 
 
@@ -119,7 +133,7 @@ def encode(text):
     """
     payload = text.encode("utf-8")
     fits = next(((v, level) for level in ("M", "L") for v in range(1, 11)
-                 if len(payload) <= capacity(v, level)), None)
+                 if len(payload) <= capacity(v, level, payload.isascii())), None)
     if not fits:
         raise ValueError("текст слишком длинный для QR-кода")
     version, level = fits
