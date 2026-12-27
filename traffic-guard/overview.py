@@ -189,6 +189,7 @@ def clear_history(data):
     """Remove all recorded traffic; rules and settings stay."""
     data["days"] = {}
     for key in ("hours", "warned", "norm_day", "archive", "milestone_done",
-                "unusual_done", "game_sessions"):
+                "unusual_done", "game_sessions", "net_usage",
+                "metered_warned", "carry"):
         data.pop(key, None)
     data["alerted"] = {}

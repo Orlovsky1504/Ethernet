@@ -39,6 +39,7 @@ import kit
 import kit_ui
 import more
 import overview
+import places
 import plus
 import tariff
 import toolkit
@@ -5023,6 +5024,153 @@ class Version131WindowTests(unittest.TestCase):
         app = self.prepare()
         app.say("a\ud800b")
         app.toggle_theme()  # writes the whole log into the new window
+
+
+class Version132Tests(Version14Tests):
+    """Traffic by network, metered networks, day and all time summaries."""
+
+    # Only the set up of the base class is wanted, not its tests again.
+    def running(self):
+        cloud = os.path.join(self.folder, "onedrive.exe")
+        open(cloud, "w").close()
+        self.app.paths["onedrive.exe"] = [cloud]
+        self.app.flows = {}
+        self.app.net_next = float("inf")  # no look at the real network
+        for name, value in (("block", None), ("unblock", None),
+                            ("is_blocked", False)):
+            patch = mock.patch.object(main.winnet, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.app.alert = mock.Mock()
+        return self.app.store.data
+
+    def test_network_name(self):
+        adapters = [{"index": 3, "name": "Ethernet", "total": 50},
+                    {"index": 4, "name": "Беспроводная", "total": 20}]
+        links = {4: {"guid": "ab-1"}}
+        wifi = {"{AB-1}": {"ssid": "Телефон"}}
+        self.assertEqual(places.network_name(adapters, links, wifi), "Телефон")
+        self.assertEqual(places.network_name(adapters[:1], links, wifi),
+                         "Ethernet")
+        self.assertIsNone(places.network_name([], links, wifi))
+
+    def test_traffic_by_network(self):
+        data = {}
+        places.record(data, "дом", 1, 2, "2026-07-01")
+        places.record(data, "дом", 1, 2, "2026-07-05")
+        places.record(data, None, 0, 7, "2026-07-05")
+        places.record(data, "дом", 0, 0, "2026-07-04")
+        self.assertEqual(places.totals(data, 2, "2026-07-05"),
+                         {"дом": 3, places.UNKNOWN_NET: 7})
+        self.assertEqual(places.totals(data, 7, "2026-07-05")["дом"], 6)
+        self.assertNotIn("2026-07-04", data["net_usage"])
+
+    def test_new_state_survives_a_restart(self):
+        state = {"net_usage": {"2026-07-05": {"a": [1, 2], "b": [1]},
+                               "bad": {}},
+                 "metered": {"a": 0, "b": "x"}, "metered_paused": {"c": 5},
+                 "metered_warned": {"a": "2026-07-05"}}
+        clean = core.clean_state(state)
+        self.assertEqual(clean["net_usage"], {"2026-07-05": {"a": [1, 2]}})
+        self.assertEqual(clean["metered"], {"a": 0})
+        self.assertEqual(clean["metered_paused"], {"c": 5})
+
+    def test_metered_network_pauses_and_gives_back(self):
+        data = self.running()
+        self.app.net_name = "телефон"
+        self.app.set_metered("телефон", True)
+        self.assertIn("onedrive.exe", data["blocked"])
+        self.assertTrue(self.app.paused_by_metered("onedrive.exe"))
+        self.app.net_name = None  # a lost signal changes nothing
+        self.app.metered_step()
+        self.assertIn("onedrive.exe", data["blocked"])
+        self.app.net_name = "дом"
+        self.app.metered_step()
+        self.assertNotIn("onedrive.exe", data["blocked"])
+        self.assertNotIn("metered_paused", data)
+
+    def test_opened_by_hand_stays_open_in_a_metered_network(self):
+        data = self.running()
+        self.app.net_name = "телефон"
+        self.app.set_metered("телефон", True)
+        self.app.unblock("onedrive.exe")
+        self.app.metered_step()
+        data["metered_paused"]["onedrive.exe"] = 0
+        self.app.metered_step()
+        self.assertNotIn("onedrive.exe", data["blocked"])
+
+    def test_pause_that_ran_out_while_off_is_made_again(self):
+        data = self.running()
+        self.app.net_name = "телефон"
+        self.app.set_metered("телефон", True)
+        old = int(time.time()) - 5
+        data["pause"]["onedrive.exe"] = old
+        data["metered_paused"]["onedrive.exe"] = old
+        self.app.net_name = None
+        self.app.check_pauses()
+        self.assertNotIn("onedrive.exe", data["blocked"])
+        self.app.net_name = "телефон"
+        self.app.metered_step()
+        self.assertIn("onedrive.exe", data["blocked"])
+
+    def test_metered_warning_once_a_day(self):
+        data = self.running()
+        self.app.net_name = "телефон"
+        data["metered"] = {"телефон": 1}
+        self.app.background_apps = lambda: []
+        places.record(data, "телефон", 0, 2 * 1024 * 1024)
+        self.app.metered_warning()
+        self.app.metered_warning()
+        self.assertEqual(self.app.alert.call_count, 1)
+
+    def test_parse_day(self):
+        for text, date in (("вчера", "2026-01-09"), ("05.01", "2026-01-05"),
+                           ("31.12", "2025-12-31"), ("2026-01-10", "2026-01-10"),
+                           ("11.01.2026", None), ("30.02", None), ("x", None)):
+            self.assertEqual(places.parse_day(text, "2026-01-10"), date, text)
+
+    def test_day_and_all_time_texts(self):
+        store = self.app.store
+        store.add("a.exe", 10, 20, day="2026-07-05", hour=13)
+        text = "\n".join(places.day_lines(store.data, "2026-07-05"))
+        self.assertIn("13:00", text)
+        self.assertIn("a.exe", text)
+        self.assertIn("не записан",
+                      "\n".join(places.day_lines(store.data, "2026-07-04")))
+        text = "\n".join(places.all_time_lines(store.data, 5.0, "2026-07-05"))
+        self.assertIn("07.2026", text)
+        self.assertEqual(places.all_time_lines({"days": {}}),
+                         ["Пока ничего не записано."])
+
+    def test_schedule_for_a_category(self):
+        data = self.running()
+        self.app.paths["svchost.exe"] = [self.program]
+        names = self.app.schedule_category_apps(core.CLOUD)
+        self.assertEqual(names, ["onedrive.exe"])
+        self.assertEqual(self.app.schedule_category(names, [60, 120]), [])
+        self.assertEqual(data["schedules"], {"onedrive.exe": [60, 120]})
+        self.app.schedule_category(names, None)
+        self.assertEqual(data["schedules"], {})
+
+    def test_cleared_history_forgets_the_operator_correction(self):
+        store = self.app.store
+        store.set_month_limit(1000, 1)
+        store.add("a.exe", 0, 5_000_000)
+        store.set_remaining(100 * 1024 * 1024)
+        overview.clear_history(store.data)
+        self.assertEqual(store.month_used(), 0)
+
+    def test_imported_history_is_not_counted_twice(self):
+        store = self.app.store
+        store.set_month_limit(1000, 1)
+        store.set_remaining(100 * 1024 * 1024)
+        before = store.month_used()
+        voyage.merge_history(store, {core.today(): {"a.exe": [0, 5_000_000]}})
+        self.assertEqual(store.month_used(), before)
+
+
+for _name in [n for n in vars(Version14Tests) if n.startswith("test")]:
+    setattr(Version132Tests, _name, None)
 
 
 if __name__ == "__main__":
