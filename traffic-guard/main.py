@@ -20,6 +20,7 @@ import winnet
 import wlan
 from assist_ui import Assist
 from auto import AutoLimit
+from bonus_ui import Bonus
 from care_ui import Care
 from comfort import Comfort
 from daily_ui import Daily
@@ -61,7 +62,7 @@ def duration(seconds):
 
 class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
-          Kit, Outlook, Radar, Home, Care, Helpers):
+          Bonus, Kit, Outlook, Radar, Home, Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
 
     def __init__(self, root, data_path=DATA):
@@ -974,9 +975,11 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         """End every pause; permanent and limit blocks stay."""
         # Or the programs that appear later would be paused again.
         ended = self.store.data.pop("solo", None)
+        focus = self.store.data.pop("focus", None)
         names = sorted(self.store.data.get("pause", {}))
-        if not names and ended:
-            self.log_event("Сеть возвращена остальным программам")
+        if not names and (ended or focus):
+            self.log_event("Сеть возвращена остальным программам" if ended
+                           else "Фокус остановлен")
             self.refresh()
             return
         if not names:
@@ -1133,6 +1136,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         self.priority_skipped.update(self.store.data.get("priority_blocked", {}))
         self.store.data.pop("later", None)  # nothing is to close them again
         self.store.data.pop("solo", None)
+        self.store.data.pop("focus", None)
         self.auto_skip(names)
         self.skip_schedule(names)
         for name in list(self.retry_block):  # or it would be blocked again
@@ -1457,6 +1461,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         button(row, "Сколько качать?", self.calculator)
         button(row, "Мой IP", self.my_address)
         button(row, "Замеры в CSV…", self.save_speed_csv)
+        button(row, "Конвертер скорости…", self.ask_converter)
         row = group("Провайдер")
         button(row, "Скорость по тарифу…", self.ask_tariff)
         button(row, "График замеров", self.show_speed_graph)
@@ -1464,6 +1469,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         button(row, "Какой тариф нужен?", self.show_plan)
         row = group("Диагностика")
         button(row, "Проверить всё", self.check_all)
+        button(row, "Тест стабильности", self.stability_test)
         button(row, "Почему медленно?", self.why_slow)
         button(row, "Связь с роутером", self.check_link)
         button(row, "Почему нет интернета?", self.diagnose)
@@ -1508,6 +1514,7 @@ class App(Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboar
         button(row, "Сигнал Wi-Fi", self.show_signal)
         button(row, "Уборка правил…", self.clean_rules)
         button(row, "Гостевая сеть: пароль и QR…", self.ask_guest)
+        button(row, "QR из ссылки или текста…", self.ask_qr)
 
         self.show_route_group(self.route_group)
 

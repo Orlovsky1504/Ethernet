@@ -14,6 +14,8 @@ import tkinter as tk
 import urllib.request
 
 import assist
+import bonus
+import bonus_ui
 import core
 import kit
 import main
@@ -483,6 +485,17 @@ with tempfile.TemporaryDirectory() as folder:
         report.destroy()
         check(kit.hosts_lines(kit.read_hosts()), "hosts file is read")
         check(not errors, f"tools of 1.26 ({errors})")
+        # 1.27: the stability test measures a real Windows.
+        router, internet = bonus_ui.measure_stability(3, 0.2)
+        check(len(router) == 3 and len(internet) == 3,
+              f"stability test ({router}, {internet})")
+        check(bonus.stability_lines(router, internet), "verdict of it")
+        app.show_eaters()
+        app.show_uploaders()
+        app.show_weekend()
+        app.show_qr("https://github.com/Orlovsky1504/Ethernet")
+        root.update()
+        check(not errors, f"tools of 1.27 ({errors})")
         app.store.export_csv(os.path.join(folder, "history.csv"))
         step("CSV export")
     finally:

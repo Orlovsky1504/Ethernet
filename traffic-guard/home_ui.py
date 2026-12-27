@@ -23,6 +23,7 @@ class Home:
 
     wifi_window = None
     all_done = None  # (action, DownloadWatch) while waiting for every download
+    all_done_loaders = frozenset()
 
     def init_home(self):
         self.wifi_window = None
@@ -189,6 +190,7 @@ class Home:
         """action: see AFTER_ALL. Replaces an earlier choice."""
         self.cancel_power()
         self.all_done = (action, journal.DownloadWatch())
+        self.all_done_loaders = set()  # seen downloading while waiting
         self.log_event("Жду конца всех загрузок: "
                        + dict(AFTER_ALL)[action])
         self.refresh()
@@ -209,6 +211,12 @@ class Home:
         own = os.path.basename(sys.executable).lower()  # our speed test
         received = sum(flow[1] for name, flow in self.flows.items()
                        if name != own)
+        self.all_done_loaders.update(
+            name for name, flow in self.flows.items()
+            if name != own and flow[1] >= journal.BUSY * elapsed)
+        if self.downloads_held():
+            watched.quiet = 0.0  # silent only because it has no network
+            return
         if not watched.feed(received, elapsed):
             return
         self.all_done = None
@@ -216,6 +224,17 @@ class Home:
                    f"ожидания: {core.human(watched.total)}.")
         if action and (self.power is None or action == "off"):
             self.power = [action, None]  # with a minute to cancel
+
+    def downloads_held(self):
+        """A download is paused for a while and will go on afterwards.
+
+        The automatic mode only holds a program that takes more than its
+        share; a block by the user or by a limit is not waited for."""
+        data = self.store.data
+        return bool(data.get("auto_held")) or any(
+            name in data.get("pause", {})
+            or name in data.get("priority_blocked", {})
+            for name in self.all_done_loaders)
 
     def add_all_done_menu(self, menu):
         inner = self.submenu(
