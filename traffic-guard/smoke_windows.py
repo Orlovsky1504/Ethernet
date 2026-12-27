@@ -702,6 +702,15 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         app.show_unusual_days()
         root.update()
         check(app.catalog_tree.winfo_exists(), "the windows of 1.35")
+        app.show_period_programs()
+        app.show_speed_trend()
+        app.set_week_limit(1)
+        app.toggle_title_speed()
+        root.update()
+        check(root.title().startswith(f"TrafficGuard {core.VERSION} — "),
+              "the speed is in the title")
+        app.toggle_title_speed()
+        app.set_week_limit(0)
         app.set_metered(network, False)
     finally:
         app.unblock("onedrive.exe")

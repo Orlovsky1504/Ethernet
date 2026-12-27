@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.35.0"
+VERSION = "1.36.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 NAMELESS = "(без имени)"  # a program saved under an empty name
@@ -159,7 +159,7 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "metered_month", "metered_month_warned", "battery_saver",
          "weak_signal_alert", "open_network_alert", "mini_alpha",
          "hotspot_told", "zoom", "mini_on_minimize", "silent_alerts",
-         "seen_version")
+         "seen_version", "title_speed", "week_limit", "week_warned", "mark")
 ZOOMS = (90, 100, 115, 130, 150)  # per cent, the size of the interface
 MINI_ALPHAS = (100, 93, 80, 60)  # per cent the mini window is opaque
 
@@ -476,7 +476,7 @@ def clean_state(loaded):
                 "auto_update", "download_alert", "weekly", "online_alert",
                 "unusual_alert", "device_watch", "speed_daily",
                 "battery_saver", "weak_signal_alert", "open_network_alert",
-                "mini_on_minimize", "silent_alerts"):
+                "mini_on_minimize", "silent_alerts", "title_speed"):
         if isinstance(loaded.get(key), bool):
             data[key] = loaded[key]
     for key, keep in (("speed_tests", _speed_test), ("outages", _outage),
@@ -507,6 +507,19 @@ def clean_state(loaded):
         data["seen_version"] = loaded["seen_version"][:NOTE_LENGTH]
     if loaded.get("theme") in ("dark", "light"):
         data["theme"] = loaded["theme"]
+    week = loaded.get("week_limit")
+    if _count(week, MAX_LIMIT_MB) and week:
+        data["week_limit"] = week
+    told = loaded.get("week_warned")
+    if (isinstance(told, list) and len(told) == 2 and _is_date(told[0])
+            and _count(told[1], 100)):
+        data["week_warned"] = told
+    mark = loaded.get("mark")
+    if (isinstance(mark, dict) and _count(mark.get("time"), 2 ** 33)
+            and _is_date(mark.get("day")) and isinstance(mark.get("seen"), dict)):
+        data["mark"] = {"time": mark["time"], "day": mark["day"], "seen": {
+            n: c for n, c in mark["seen"].items() if isinstance(c, list)
+            and len(c) == 2 and all(map(_count, c))}}
     for key in ("p2p_before", "do_before"):
         if key in loaded and (loaded[key] is None or _count(loaded[key])):
             data[key] = loaded[key]

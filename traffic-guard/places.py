@@ -219,9 +219,11 @@ def all_time_lines(data, price=None, day=None):
     if price:
         money = f"{total / 1024 ** 3 * price:,.0f}".replace(",", " ")
         lines.append(f"По цене гигабайта это {money} ₽")
+    hours = f"{total / (3 * 1024 ** 3):,.0f}".replace(",", " ")
+    games = f"{total / (50 * 1024 ** 3):,.1f}".replace(",", " ")
     lines += ["", "Это примерно:",
-              f"  {total / (3 * 1024 ** 3):,.0f} ч видео 1080p",
-              f"  {total / (50 * 1024 ** 3):,.1f} больших игр по 50 ГБ"]
+              f"  {hours} ч видео 1080p",
+              f"  {games} больших игр по 50 ГБ"]
     this = (day or core.today())[:4]
     years = {}
     for month, size in months.items():

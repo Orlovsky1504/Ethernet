@@ -19,6 +19,8 @@ from unittest import mock
 
 import advice
 import auto
+import beacon
+import beacon_ui
 import care
 import insight
 import analysis
@@ -5539,6 +5541,120 @@ class Version135Tests(unittest.TestCase):
         self.assertEqual(places, [(0, 5), (110, 0), (0, 35)])
         self.assertEqual(height, 65)
         self.assertEqual(layout.arrange([], [], 100, 10), ([], 0))
+
+
+class Version36Tests(unittest.TestCase):
+    """The tools and fixes of 1.36."""
+
+    setUp, open, destroy = (Version19Tests.setUp, Version19Tests.open,
+                            Version19Tests.destroy)
+
+    def test_billing_period_by_program(self):
+        store = core.Store(os.path.join(tempfile.mkdtemp(), "s.json"))
+        store.add("a.exe", 0, 100, day="2026-01-02")
+        store.add("a.exe", 0, 900, day="2026-01-20")  # after the same days
+        store.add("a.exe", 0, 150, day="2026-02-02")
+        store.add("=b.exe", 0, 50, day="2026-02-03")
+        found = beacon.period_programs(store, "2026-02-03")
+        self.assertEqual((found["before_start"], found["before_end"]),
+                         ("2026-01-01", "2026-01-03"))
+        self.assertEqual(found["rows"],
+                         [("a.exe", 150, 100), ("=b.exe", 50, 0)])
+        self.assertFalse(found["complete"])
+        text = "\n".join(beacon.period_lines(store, "2026-02-03"))
+        self.assertIn("a.exe  (+50%)", text)
+        self.assertIn("=b.exe  (новое)", text)
+        self.assertIn("'=b.exe;50;0", beacon.period_csv(store, "2026-02-03"))
+        self.assertIsNone(
+            beacon.period_programs(store, "2026-01-02")["rows"][0][2])
+
+    def test_will_a_download_fit(self):
+        store = core.Store(os.path.join(tempfile.mkdtemp(), "s.json"))
+        store.set_total_limit(100)
+        store.data["week_limit"] = 10
+        store.add("a.exe", 0, 20 * 1024 ** 2, day="2026-01-07")
+        text = "\n".join(beacon.fit_lines(store, 50 * 1024 ** 2, "2026-01-07"))
+        self.assertIn("✓ Дневной лимит: влезает, останется 30.0 МБ", text)
+        self.assertIn("✗ Недельный лимит: не хватает 50.0 МБ", text)
+        self.assertIn("тест скорости", text)
+
+    def test_mark_counts_only_what_came_later(self):
+        data = {"days": {}}
+        now = time.mktime((2026, 1, 5, 12, 0, 0, 0, 0, -1))
+        data["days"]["2026-01-05"] = {"a.exe": [10, 10]}
+        mark = beacon.make_mark(data, now)
+        data["days"]["2026-01-05"] = {"a.exe": [15, 30]}
+        data["days"]["2026-01-06"] = {"b.exe": [1, 2]}
+        self.assertEqual(beacon.since_mark(data, mark),
+                         {"a.exe": [5, 20], "b.exe": [1, 2]})
+        data["mark"] = mark
+        overview.forget_program(data, "a.exe")
+        data["days"]["2026-01-05"]["a.exe"] = [1, 1]
+        self.assertEqual(beacon.since_mark(data, mark)["a.exe"], [1, 1])
+        del data["days"]["2026-01-05"]  # pruned as too old
+        self.assertEqual(beacon.since_mark(data, mark), {"b.exe": [1, 2]})
+
+    def test_week_limit_warns_once_a_level(self):
+        mb = 1024 ** 2
+        data = {"week_limit": 100, "days": {
+            "2026-01-04": {"a.exe": [0, 500 * mb]},  # Sunday of last week
+            "2026-01-05": {"a.exe": [0, 85 * mb]}}}
+        self.assertEqual(beacon.week_notice(data, "2026-01-05"), (80, 100))
+        self.assertIsNone(beacon.week_notice(data, "2026-01-05"))
+        data["days"]["2026-01-06"] = {"a.exe": [0, 20 * mb]}
+        self.assertEqual(beacon.week_notice(data, "2026-01-06"), (100, 100))
+        self.assertIsNone(beacon.week_notice(data, "2026-01-07"))
+        self.assertIsNone(beacon.week_notice(data, "2026-01-12"))
+
+    def test_speed_trend(self):
+        data = {"speed_tests": [[0, v, "s"] for v in [100] * 6 + [50] * 5]}
+        text = "\n".join(beacon.trend_lines(data))
+        self.assertIn("Загрузка: стало медленнее", text)
+        self.assertIn("-50%", text)
+        self.assertIn("Отдача: мало замеров", text)
+
+    def test_new_settings_survive_a_restart(self):
+        app = self.app
+        app.store.add("a.exe", 1, 1)
+        app.set_week_limit(5000)
+        with mock.patch.object(beacon_ui.messagebox, "showinfo"):
+            app.set_mark()
+        app.toggle_title_speed()
+        app.save()
+        saved = core.Store(app.store.path)
+        self.assertIsNone(saved.damaged_copy)
+        self.assertEqual(saved.data["week_limit"], 5000)
+        self.assertEqual(saved.data["mark"]["seen"], {"a.exe": [1, 1]})
+        self.assertTrue(saved.data["title_speed"])
+
+    def test_title_shows_the_speed_and_goes_back(self):
+        app = self.app
+        plain = f"TrafficGuard {core.VERSION}"
+        app.toggle_title_speed()
+        self.assertTrue(app.root.title().startswith(plain + " — ↓ "))
+        app.toggle_title_speed()
+        self.assertEqual(app.root.title(), plain)
+
+    def test_new_tools_open_and_are_found(self):
+        app = self.app
+        app.store.add("a.exe", 1, 1000)
+        app.show_period_programs()
+        app.show_speed_trend()
+        with mock.patch.object(beacon_ui.simpledialog, "askstring",
+                               return_value="2 ГБ"):
+            app.ask_fit()
+        with mock.patch.object(beacon_ui.messagebox, "showinfo"):
+            app.set_mark()
+        app.show_since_mark()
+        titles = [title for title, _ in app.functions()]
+        for title, _ in app.beacon_functions():
+            self.assertIn(title, titles)
+
+    def test_clearing_the_history_drops_the_mark(self):
+        data = {"days": {"2026-01-05": {}}, "alerted": {},
+                "mark": {"time": 0, "day": "2026-01-05", "seen": {}}}
+        overview.clear_history(data)
+        self.assertNotIn("mark", data)
 
 
 if __name__ == "__main__":

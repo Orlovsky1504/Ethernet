@@ -23,6 +23,7 @@ from assist_ui import Assist
 from atlas_ui import Atlas
 from advice_ui import Advice
 from auto import AutoLimit
+from beacon_ui import Beacon
 from bonus_ui import Bonus
 from care_ui import Care
 from comfort import Comfort
@@ -70,7 +71,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Atlas, Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
+class App(Beacon, Atlas, Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features, Polish, More, Dashboard,
           Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
     route_group = "Скорость"  # the open tab of the connection page
@@ -129,6 +130,7 @@ class App(Atlas, Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLi
         self.init_mobile()
         self.init_finishing()
         self.init_atlas()
+        self.init_beacon()
         root.report_callback_exception = self.report_error
         self.save_failed = False
 
@@ -561,6 +563,7 @@ class App(Atlas, Finishing, Mobile, Places, Guard, Game, Voyage, Toolbox, AutoLi
             self.digest_step,
             self.guard_step,
             self.show_request_step,
+            self.beacon_step,
         ]
         for step in steps:
             try:
