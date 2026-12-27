@@ -157,7 +157,7 @@ def streak_lines(store, day=None):
     sizes = [sum(store.totals(d)) for d in dates]
     mb = store.data.get("total_limit")
     if mb:
-        line, what = mb * 1024 * 1024, f"дневной лимит {mb} МБ"
+        line, what = mb * 1024 * 1024, f"дневной лимит {core.limit_size(mb)}"
     else:
         line = sum(sizes) // len(sizes)
         what = (f"средний день ({core.human(line)}); свой порог задаётся "

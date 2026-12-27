@@ -6,6 +6,7 @@ import http.server
 import io
 import json
 import os
+import queue
 import socket
 import struct
 import subprocess
@@ -60,6 +61,7 @@ import meter
 import speed
 import toolbox
 import tools
+import tray
 import update
 import watch
 import winnet
@@ -5766,6 +5768,183 @@ class Version137Tests(unittest.TestCase):
         inner.fit()
         self.assertEqual(inner.master.cget("scrollregion").split()[-1], "400")
         self.assertEqual(len(window.pack_slaves()), 2)  # with a scroll bar
+
+
+class FakeTray:
+    """The icon without Windows: keeps what the program said to it."""
+
+    def __init__(self, menu):
+        self.menu, self.events = menu, queue.Queue()
+        self.added, self.tip, self.state = True, "", ""
+        self.said, self.keys, self.stopped = [], None, False
+
+    def update(self, tip, state):
+        self.tip, self.state = tip, state
+
+    def notify(self, title, text, silent=False):
+        self.said.append((title, text, silent))
+        return True
+
+    def set_hotkeys(self, on):
+        self.keys = on
+        return []
+
+    def stop(self):
+        self.stopped = True
+
+
+class Version38Tests(unittest.TestCase):
+    """The tray, the hotkeys and the automatic daily limit of 1.38."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for patch in (mock.patch.object(main.TrafficMonitor, "start"),
+                      mock.patch.object(main.App, "tray_factory",
+                                        staticmethod(FakeTray))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        root = tk.Tk()
+        self.app = main.App(root, data_path=os.path.join(folder.name, "s.json"))
+        self.addCleanup(self.destroy)
+        root.update()
+
+    def destroy(self):
+        try:
+            self.app.stop_tick()
+            self.app.stop_tray()
+            self.app.root.update_idletasks()
+            self.app.root.destroy()
+        except tk.TclError:
+            pass
+
+    def test_level_and_pixels(self):
+        self.assertEqual([tray.level(s) for s in ([], [0.5], [0.8, 0.1], [2])],
+                         ["ok", "ok", "warn", "over"])
+        pixels = tray.icon_pixels("over")
+        self.assertEqual(len(pixels), tray.SIZE * tray.SIZE * 4)
+        self.assertEqual(pixels[3], 0)  # the corner is transparent
+        self.assertEqual(len(tray.clip("я" * 300, tray.TIP_LENGTH)), 127)
+
+    def test_limit_size(self):
+        self.assertEqual(
+            [core.limit_size(mb) for mb in (500, 1024, 1536, 1024 ** 2)],
+            ["500 МБ", "1 ГБ", "1.5 ГБ", "1024 ГБ"])
+
+    def test_icon_tells_the_state(self):
+        app = self.app
+        app.store.set_total_limit(1)
+        app.store.add("a.exe", 0, 2 * 1024 * 1024)
+        with mock.patch.object(app.monitor, "alive", return_value=True):
+            app.update_tray()
+        self.assertEqual(app.tray_icon.state, "over")
+        self.assertIn("Сегодня: 2.0 МБ из 1 МБ", app.tray_icon.tip)
+
+    def test_cross_closes_unless_asked_to_hide(self):
+        app = self.app
+        with mock.patch.object(app, "close") as close:
+            app.window_closed()
+        close.assert_called_once_with()
+        app.toggle_close_to_tray()
+        with mock.patch.object(app, "close") as close:
+            app.window_closed()
+            app.bring_to_front()
+            app.window_closed()
+        close.assert_not_called()
+        self.assertEqual(app.root.state(), "withdrawn")
+        self.assertEqual(len(app.tray_icon.said), 1)  # told once only
+
+    def test_no_icon_no_hiding(self):
+        app = self.app
+        app.toggle_close_to_tray()
+        app.tray_icon.added = False
+        with mock.patch.object(app, "close") as close:
+            app.window_closed()
+        close.assert_called_once_with()
+
+    def test_switching_the_icon_off_shows_the_window(self):
+        app = self.app
+        app.hide_to_tray()
+        icon = app.tray_icon
+        app.toggle_tray_icon()
+        self.assertTrue(icon.stopped)
+        self.assertIsNone(app.tray_icon)
+        self.assertNotEqual(app.root.state(), "withdrawn")
+        app.toggle_close_to_tray()  # it needs the icon back
+        self.assertIsNotNone(app.tray_icon)
+
+    def test_alert_reaches_a_hidden_window(self):
+        app = self.app
+        app.alert("Раз", "видно")
+        self.assertEqual(app.tray_icon.said, [])
+        app.hide_to_tray()
+        app.alert("Два", "спрятано")
+        app.store.data["quiet"] = True
+        app.alert("Три", "тихо")
+        self.assertEqual([s[0] for s in app.tray_icon.said], ["Два"])
+
+    def test_menu_and_hotkeys(self):
+        app = self.app
+        app.tray_action("toggle")
+        self.assertEqual(app.root.state(), "withdrawn")
+        app.tray_action("toggle")
+        self.assertEqual(app.root.state(), "normal")
+        app.tray_action("mini")
+        self.assertIsNotNone(app.mini)
+        app.tray_action("mini")
+        self.assertIsNone(app.mini)
+        app.tray_action("quiet")
+        self.assertTrue(app.quiet_now())
+        app.tray_action("quiet")
+        self.assertFalse(app.quiet_now())
+        with mock.patch.object(main.messagebox, "showinfo"):
+            app.toggle_global_keys()
+        self.assertTrue(app.tray_icon.keys)
+        app.tray_icon.events.put("exit")
+        with mock.patch.object(app, "close") as close:
+            app.poll_tray()
+        close.assert_called_once_with()
+
+    def test_no_second_box_from_the_menu(self):
+        app = self.app
+
+        def close():  # the question is open: "exit" is chosen once more
+            app.tray_icon.events.put("exit")
+            app.poll_tray()
+
+        app.tray_icon.events.put("exit")
+        with mock.patch.object(app, "close", side_effect=close) as closed:
+            app.poll_tray()
+        closed.assert_called_once_with()
+
+    def test_daily_limit_follows_the_tariff(self):
+        app, data = self.app, self.app.store.data
+        with mock.patch.object(main.messagebox, "showinfo") as said:
+            app.toggle_auto_day_limit()  # no tariff yet
+        said.assert_called_once()
+        self.assertNotIn("auto_day_limit", data)
+        app.store.set_month_limit(31000, 1)
+        app.toggle_auto_day_limit()
+        days = insight.days_left(1)
+        self.assertEqual(data["total_limit"], 31000 // days)
+        data["alerted"][core.TOTAL] = core.today()
+        app.store.set_month_limit(62000, 1)
+        app.follow_tariff()
+        self.assertEqual(data["total_limit"], 62000 // days)
+        self.assertEqual(data["alerted"][core.TOTAL], core.today())
+        with mock.patch.object(main.simpledialog, "askstring",
+                               return_value="700"):
+            app.total_limit()  # typed by hand: it stays
+        app.follow_tariff()
+        self.assertEqual(data["total_limit"], 700)
+
+    def test_settings_survive_loading(self):
+        keys = {"tray_off": True, "close_to_tray": True,
+                "minimize_to_tray": True, "global_keys": True,
+                "auto_day_limit": True}
+        self.assertEqual({k: core.clean_state(keys)[k] for k in keys}, keys)
+        saved = tools.read_backup(tools.backup_text(keys))
+        self.assertEqual({k: saved[k] for k in keys}, keys)
 
 
 if __name__ == "__main__":

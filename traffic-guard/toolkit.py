@@ -31,11 +31,11 @@ def rules_of(data, name):
         found.append("заблокирована")
     rule = data["limits"].get(name)
     if rule:
-        found.append(f"лимит {rule['mb']} МБ"
+        found.append(f"лимит {core.limit_size(rule['mb'])}"
                      + (" с блокировкой" if rule["block"] else ""))
     mb = data.get("app_period_limits", {}).get(name)
     if mb:
-        found.append(f"лимит за период {mb} МБ")
+        found.append(f"лимит за период {core.limit_size(mb)}")
     window = data.get("schedules", {}).get(name)
     if window:
         days = tools.days_text(data.get("schedule_days", {}).get(name))
