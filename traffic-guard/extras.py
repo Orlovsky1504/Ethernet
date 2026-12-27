@@ -393,6 +393,10 @@ class Extras:
         total = settings.get("total_limit", 0)
         if total != data.get("total_limit", 0):
             self.store.set_total_limit(total)
+            if "auto_day_limit" not in settings:  # an older file
+                data.pop("auto_day_limit", None)
+        if settings.get("auto_day_limit"):
+            data.pop("auto_day_limit_day", None)  # counted anew at once
         month = settings.get("month_limit")
         if month and month != data.get("month_limit"):
             self.store.set_month_limit(month["mb"], month["day"])
@@ -428,12 +432,15 @@ class Extras:
                     "weak_signal_alert", "open_network_alert", "mini_alpha",
                     "mini_on_minimize", "silent_alerts", "title_speed",
                     "week_limit", "app_period_limits", "period_report",
+                    "warn_percent", "favorites", "category_limits",
                     "tray_off", "close_to_tray", "minimize_to_tray",
                     "global_keys", "auto_day_limit"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
         if "week_limit" in settings:
             data.pop("week_warned", None)
+        if "category_limits" in settings:
+            data.pop("category_warned", None)
         if "app_period_limits" in settings:
             data.pop("app_period_warned", None)
         self.monitor.skip_lan = bool(data.get("skip_lan"))

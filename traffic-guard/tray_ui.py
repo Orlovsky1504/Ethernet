@@ -33,8 +33,11 @@ class Tray:
         wanted = not data.get("tray_off") or data.get("global_keys")
         if self.tray_icon or not wanted or not self.tray_factory:
             return
+        # With the icon switched off the window is there for the keys only.
+        hidden = {"visible": False} if data.get("tray_off") else {}
         try:
-            self.tray_icon = self.tray_factory(lambda: self.tray_items)
+            self.tray_icon = self.tray_factory(
+                lambda: self.tray_items, **hidden)
         except OSError:
             self.report_error(*sys.exc_info())
             return
@@ -148,7 +151,8 @@ class Tray:
             return
         self.tray_items = self.tray_menu_items()
         state = ("idle" if not self.monitor.alive()
-                 else tray.level(self.tray_shares()))
+                 else tray.level(self.tray_shares(),
+                                core.warn_share(self.store.data)))
         self.tray_icon.update(self.tray_tip(), state)
 
     def tray_step(self):

@@ -24,7 +24,8 @@ class Care:
         if not budget:
             return
         news = care.feed_budget(
-            budget, sum(sum(flow) for flow in self.flows.values()))
+            budget, sum(sum(flow) for flow in self.flows.values()),
+            core.warn_share(self.store.data))
         if news == "warn":
             self.save()
             self.alert("Бюджет почти израсходован", care.budget_line(budget))

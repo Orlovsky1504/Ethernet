@@ -6,7 +6,6 @@ import datetime
 import core
 import tariff
 
-WARN_SHARE = core.WARN_SHARE
 QUIET_LONGEST = 24 * 3600   # a longer one can only be a damaged file
 MORNING = 8                 # o'clock, "quiet until the morning"
 USUAL_DAYS = 14             # days before today that make up "usual"
@@ -47,7 +46,7 @@ def app_notices(store, day=None):
     for name, mb in sorted(limits.items()):
         used, limit = period_used(store, name, day), mb * MB
         level = (100 if used >= limit
-                 else 80 if used >= WARN_SHARE * limit else 0)
+                 else 80 if used >= core.warn_share(data) * limit else 0)
         if not level:
             continue
         told = data.setdefault("app_period_warned", {}).get(name)

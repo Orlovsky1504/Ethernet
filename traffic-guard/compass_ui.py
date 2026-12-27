@@ -26,7 +26,8 @@ class Compass:
             size = core.human(mb * compass.MB)
             self.alert("Лимит программы за период",
                        f"{name}: израсходовано больше "
-                       + (size if level == 100 else f"80% от {size}")
+                       + (size if level == 100 else
+                           f"{core.warn_percent(self.store.data)}% от {size}")
                        + ". Программа не блокируется.")
         before = self.store.data.get("period_seen")
         changed = compass.period_changed(self.store)
@@ -83,7 +84,8 @@ class Compass:
             share = used / limit
             line.share = min(share, 1)
             line.color = c["danger" if share >= 1 else
-                           "warn" if share >= compass.WARN_SHARE else "accent"]
+                           "warn" if share >= core.warn_share(self.store.data)
+                           else "accent"]
             self.paint_limit(line)
             hint.config(text=compass.limit_text(used, limit))
 
@@ -154,7 +156,8 @@ class Compass:
         used = core.human(compass.period_used(self.store, name))
         mb = self.ask_mb(
             title, f"{name}: за этот расчётный период уже {used}.\n"
-            "Предупредить на 80% и 100% от, МБ (0 — убрать).\n"
+            f"Предупредить на {core.warn_percent(self.store.data)}% и "
+            "100% от, МБ (0 — убрать).\n"
             "Программу это не блокирует.",
             self.store.data.get("app_period_limits", {}).get(name, 0))
         if mb is not None:

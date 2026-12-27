@@ -10,7 +10,6 @@ import core
 import insight
 import tariff
 
-WARN_SHARE = 0.8
 TREND_LAST = 5       # the latest tests
 TREND_BEFORE = 15    # compared with this many before them
 TREND_LEAST = 3      # fewer earlier tests say nothing
@@ -227,7 +226,9 @@ def week_notice(data, day=None):
         return None
     day = day or core.today()
     used, limit = week_used(data, day), mb * 1024 * 1024
-    level = 100 if used >= limit else 80 if used >= WARN_SHARE * limit else 0
+    # 80 stands for "the early warning was given", whatever its share.
+    level = (100 if used >= limit
+             else 80 if used >= core.warn_share(data) * limit else 0)
     if not level:
         return None
     monday = week_start(day)

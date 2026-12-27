@@ -59,6 +59,7 @@ import game
 import main
 import meter
 import speed
+import stars
 import toolbox
 import tools
 import tray
@@ -5773,9 +5774,9 @@ class Version137Tests(unittest.TestCase):
 class FakeTray:
     """The icon without Windows: keeps what the program said to it."""
 
-    def __init__(self, menu):
+    def __init__(self, menu, visible=True):
         self.menu, self.events = menu, queue.Queue()
-        self.added, self.tip, self.state = True, "", ""
+        self.added, self.tip, self.state = visible, "", ""
         self.said, self.keys, self.stopped = [], None, False
 
     def update(self, tip, state):
@@ -5945,6 +5946,191 @@ class Version38Tests(unittest.TestCase):
         self.assertEqual({k: core.clean_state(keys)[k] for k in keys}, keys)
         saved = tools.read_backup(tools.backup_text(keys))
         self.assertEqual({k: saved[k] for k in keys}, keys)
+
+
+class Version39Tests(unittest.TestCase):
+    """The fixes and the new tools of 1.39."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for patch in (mock.patch.object(main.TrafficMonitor, "start"),
+                      mock.patch.object(main.App, "tray_factory",
+                                        staticmethod(FakeTray)),
+                      mock.patch.object(main.winnet, "block"),
+                      mock.patch.object(main.winnet, "unblock"),
+                      mock.patch.object(main.winnet, "is_blocked",
+                                        return_value=True)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        root = tk.Tk()
+        self.app = main.App(root, data_path=os.path.join(folder.name, "s.json"))
+        self.addCleanup(self.destroy)
+        self.app.stop_tick()
+        for name in ("onedrive.exe", "dropbox.exe", "a.exe"):
+            program = os.path.join(folder.name, name)
+            open(program, "w").close()
+            self.app.paths[name] = [program]
+        root.update()
+
+    def destroy(self):
+        try:
+            self.app.stop_tick()
+            self.app.stop_tray()
+            self.app.root.update_idletasks()
+            self.app.root.destroy()
+        except tk.TclError:
+            pass
+
+    def use(self, name, mb):
+        self.app.store.add(name, 0, mb * 1024 * 1024)
+
+    # ----- fixes --------------------------------------------------------------
+    def test_speed_stays_in_the_title_through_a_tick(self):
+        app = self.app
+        app.toggle_title_speed()
+        app.beacon_step()
+        app.refresh()
+        self.assertIn(" — ↓ ", app.root.title())
+
+    def test_hotkeys_do_not_bring_back_a_switched_off_icon(self):
+        app = self.app
+        app.store.data.update(tray_off=True, global_keys=True)
+        app.stop_tray()
+        app.start_tray()
+        self.assertFalse(app.tray_icon.added)
+        self.assertTrue(app.tray_icon.keys)
+        icon = tray.TrayIcon(lambda: [], start=False, visible=False)
+        icon._window = 1
+        self.assertFalse(icon.notify("t", "x"))
+
+    def test_limit_of_a_profile_is_not_overwritten_by_the_tariff(self):
+        app = self.app
+        app.store.set_month_limit(100_000, 1)
+        app.store.set_total_limit(500)
+        app.store.data["profiles"] = {"m": toolbox.make_profile(app.store.data)}
+        app.store.data["auto_day_limit"] = True
+        app.follow_tariff()
+        self.assertNotEqual(app.store.data["total_limit"], 500)
+        app.apply_profile("m")
+        app.follow_tariff()
+        self.assertEqual(app.store.data["total_limit"], 500)
+
+    def test_profile_saved_with_the_automatic_limit_brings_it_back(self):
+        app = self.app
+        app.store.data["auto_day_limit"] = True
+        app.store.data["profiles"] = {"a": core._profile(
+            toolbox.make_profile(app.store.data))}
+        app.store.data["auto_day_limit"] = False
+        app.apply_profile("a")
+        self.assertTrue(app.store.data["auto_day_limit"])
+
+    # ----- the early warning ----------------------------------------------------
+    def test_chosen_early_warning(self):
+        app = self.app
+        app.store.set_total_limit(100)
+        self.use("a.exe", 60)
+        self.assertEqual(app.store.near_limits(), [])
+        app.set_warn_percent(50)
+        self.assertEqual(app.store.near_limits(), [(core.TOTAL, 100)])
+        self.assertEqual(tray.level([0.6], core.warn_share(app.store.data)),
+                         "warn")
+
+    # ----- categories -----------------------------------------------------------
+    def test_category_limit_pauses_and_lifts(self):
+        app = self.app
+        self.use("onedrive.exe", 60)
+        self.use("dropbox.exe", 50)
+        self.use("a.exe", 500)
+        app.set_category_limit(core.CLOUD, 100, True)
+        self.assertEqual(sorted(app.store.data["blocked"]),
+                         ["dropbox.exe", "onedrive.exe"])
+        app.set_category_limit(core.CLOUD, 0, False)
+        self.assertEqual(app.store.data["blocked"], {})
+        self.assertEqual(app.store.data["category_paused"], {})
+
+    def test_program_opened_by_hand_stays_open(self):
+        app = self.app
+        self.use("onedrive.exe", 200)
+        app.set_category_limit(core.CLOUD, 100, True)
+        app.unblock("onedrive.exe")
+        app.category_step()
+        self.assertNotIn("onedrive.exe", app.store.data["blocked"])
+
+    def test_category_without_pause_only_warns_once(self):
+        app = self.app
+        self.use("onedrive.exe", 200)
+        app.set_category_limit(core.CLOUD, 100, False)
+        with mock.patch.object(app, "alert") as alert:
+            app.stars_step()
+            app.stars_step()
+        alert.assert_called_once()
+        self.assertEqual(app.store.data["blocked"], {})
+
+    def test_only_this_program_overrides_the_category_pause(self):
+        app = self.app
+        self.use("onedrive.exe", 200)
+        app.set_category_limit(core.CLOUD, 100, True)
+        self.assertTrue(app.can_solo("onedrive.exe"))
+        app.start_solo("onedrive.exe", 60)
+        self.assertNotIn("onedrive.exe", app.store.data["blocked"])
+
+    def test_category_is_among_all_limits(self):
+        self.app.set_category_limit(core.TORRENT, 100, False)
+        self.assertIn("category", [r[0] for r in self.app.limit_rows()])
+        self.app.show_limits()
+
+    # ----- favourites and the overview -----------------------------------------
+    def test_favorites_in_search_and_tray(self):
+        app = self.app
+        title = "Обзор: всё важное на одном экране"
+        self.assertTrue(app.toggle_favorite(title))
+        app.show_palette()
+        self.assertEqual(app.palette_list.get(0), "★ " + title)
+        app.update_tray()
+        self.assertIn(f"fav:{title}", [i[0] for i in app.tray_items])
+        self.assertEqual(app.tray_items[-1][0], "exit")
+        app.tray_action(f"fav:{title}")
+        self.assertTrue(app.overview_field.winfo_exists())
+        app.show_palette()
+        app.star_chosen()
+        self.assertEqual(app.favorites(), [])
+
+    def test_favorites_are_limited(self):
+        full = [str(n) for n in range(core.MAX_FAVORITES)]
+        self.assertEqual(stars.toggle_favorite(full, "new"), (full, None))
+        self.assertEqual(stars.toggle_favorite(full, "✓ 0")[1], False)
+
+    def test_overview(self):
+        app = self.app
+        self.use("a.exe", 90)
+        app.store.set_total_limit(100)
+        app.store.set_month_limit(1000, 1)
+        app.store.add_speed_test(time.time(), 50, "s")
+        app.store.add_outage(time.time() - 120, time.time() - 60)
+        text = "\n".join(app.overview_text())
+        for part in ("Требуют внимания", "a.exe", "50 Мбит/с",
+                     "Обрывов за 7 дней: 1", "Тариф:"):
+            self.assertIn(part, text)
+
+    def test_new_settings_survive_a_restart(self):
+        app = self.app
+        self.use("onedrive.exe", 200)
+        app.set_category_limit(core.CLOUD, 100, True)
+        app.set_warn_percent(70)
+        app.toggle_favorite("x")
+        app.stars_step()
+        app.save()
+        saved = core.Store(app.store.path)
+        self.assertIsNone(saved.damaged_copy)
+        for key in ("category_limits", "category_paused", "category_warned",
+                    "warn_percent", "favorites"):
+            self.assertEqual(saved.data[key], app.store.data[key])
+        clean = core.clean_state({"warn_percent": 55, "category_limits": {
+            "x": {"mb": -1, "pause": True}}, "favorites": [1, "a"]})
+        self.assertEqual(clean.get("category_limits"), {})
+        self.assertEqual(clean.get("favorites"), ["a"])
+        self.assertNotIn("warn_percent", clean)
 
 
 if __name__ == "__main__":

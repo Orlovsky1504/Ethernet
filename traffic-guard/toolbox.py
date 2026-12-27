@@ -14,7 +14,7 @@ PROFILE_LIMIT = 20
 # What a profile remembers: rules and modes, not notes or the tariff.
 PROFILE_RULES = ("limits", "total_limit", "schedules", "schedule_days",
                  "auto_rules", "upload_caps")
-PROFILE_MODES = ("saver", "quiet", "auto_limit")
+PROFILE_MODES = ("saver", "quiet", "auto_limit", "auto_day_limit")
 
 SERVICES = (
     ("Яндекс", "ya.ru"), ("Google", "google.com"),
@@ -101,6 +101,10 @@ def with_profile(data, profile):
     settings["upload_caps"] = dict(profile.get("upload_caps", {}))
     for key in ("saver", "quiet"):
         settings[key] = profile.get(key, False)
+    # A profile with a daily limit of its own must not be overwritten a second
+    # later by the limit that follows the tariff.
+    if "total_limit" in profile or "auto_day_limit" in profile:
+        settings["auto_day_limit"] = profile.get("auto_day_limit", False)
     return settings
 
 

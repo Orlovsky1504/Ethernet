@@ -9,14 +9,11 @@ import insight
 class Beacon:
     """Part of App; comes first among its bases."""
 
-    titled = None  # the speed now shown in the title of the window
-
     def init_beacon(self):
-        self.titled = None
+        pass
 
     # ----- every second -------------------------------------------------------
     def beacon_step(self):
-        self.title_step()
         found = beacon.week_notice(self.store.data)
         if found:
             level, mb = found
@@ -24,23 +21,12 @@ class Beacon:
             size = core.human(mb * 1024 * 1024)
             self.alert("Лимит на неделю",
                        f"Израсходовано больше {size} за неделю." if level == 100
-                       else f"Израсходовано больше 80% от {size} за неделю.")
-
-    def title_step(self):
-        """The speed in the title is seen on the taskbar of Windows."""
-        base = f"TrafficGuard {core.VERSION}"
-        if self.store.data.get("title_speed"):
-            down, up = self.samples[-1] if self.samples else (0, 0)
-            text = f"{base} — ↓ {self.rate(down)}  ↑ {self.rate(up)}"
-        else:
-            text = base
-        if text != (self.titled or base):
-            self.root.title(text)
-        self.titled = text
+                       else f"Израсходовано больше "
+                        f"{core.warn_percent(self.store.data)}% от {size} за неделю.")
 
     def toggle_title_speed(self):
         self.toggle_setting("title_speed", "Скорость в заголовке окна")
-        self.title_step()
+        self.update_title(*(self.samples[-1] if self.samples else (0, 0)))
         self.save()
 
     # ----- the tools ------------------------------------------------------------
