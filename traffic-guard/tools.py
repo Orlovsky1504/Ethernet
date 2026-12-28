@@ -108,9 +108,11 @@ def schedule_window(rule, now, days=None):
 
 
 def minutes_to_midnight(now):
-    seconds = (datetime.datetime.combine(
-        now.date() + datetime.timedelta(days=1), datetime.time()) - now
-    ).total_seconds()
+    # Timestamps, not clock faces: on the night the clocks change the day has
+    # 23 or 25 hours.
+    seconds = datetime.datetime.combine(
+        now.date() + datetime.timedelta(days=1), datetime.time()
+    ).timestamp() - now.timestamp()
     return max(int(-(-seconds // 60)), 1)
 
 

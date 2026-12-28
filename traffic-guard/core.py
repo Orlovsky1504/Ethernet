@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.45.0"
+VERSION = "1.46.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 NAMELESS = "(без имени)"  # a program saved under an empty name
@@ -186,7 +186,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "download_mb", "goal", "goal_told", "provider", "hour_limit_mb",
          "speed_alert_mbit", "day_notes", "monthly_fee", "transfers",
          "transfer_mb", "transfer_alert", "peaks", "upload_day_mb",
-         "upload_day_told")
+         "upload_day_told", "new_limit", "weekly_report",
+         "weekly_report_done")
 ZOOMS = (90, 100, 115, 130, 150)  # per cent, the size of the interface
 MINI_ALPHAS = (100, 93, 80, 60)  # per cent the mini window is opaque
 
@@ -648,6 +649,15 @@ def clean_state(loaded):
             "category_paused", lambda _, v: (
                 isinstance(v, list) and len(v) == 2 and isinstance(v[0], str)
                 and _count(v[1], 2 ** 33)))
+    rule = loaded.get("new_limit")
+    if (isinstance(rule, dict) and _count(rule.get("mb"), MAX_LIMIT_MB)
+            and rule["mb"]):
+        data["new_limit"] = {"mb": rule["mb"],
+                             "block": rule.get("block") is True}
+    if isinstance(loaded.get("weekly_report"), bool):
+        data["weekly_report"] = loaded["weekly_report"]
+    if _is_date(loaded.get("weekly_report_done")):
+        data["weekly_report_done"] = loaded["weekly_report_done"]
     if _count(loaded.get("quiet_until"), 2 ** 33):
         data["quiet_until"] = loaded["quiet_until"]
     for key in ("p2p_before", "do_before"):

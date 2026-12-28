@@ -55,6 +55,7 @@ from priority import Priority
 from pulse_ui import Pulse
 from radar_ui import Radar
 from shine_ui import Shine
+from spark_ui import Spark
 from smart_ui import Smart
 from stars_ui import Stars
 from theme import Theme
@@ -81,7 +82,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Vista, Order, Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
+class App(Spark, Vista, Order, Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
           Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features,
           Polish, More, Dashboard, Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
@@ -150,6 +151,7 @@ class App(Vista, Order, Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Be
         self.init_transfers()
         self.init_order()
         self.init_vista()
+        self.init_spark()
         self.init_tray()
         root.report_callback_exception = self.report_error
         self.save_failed = False
@@ -617,6 +619,7 @@ class App(Vista, Order, Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Be
             lambda: self.shine_step(elapsed),
             lambda: self.transfer_step(elapsed),
             self.upload_day_step,
+            lambda: self.spark_step(elapsed),
             self.tray_step,
             self.sort_step,  # after everything that refills a table
         ]
