@@ -865,4 +865,9 @@ app.close()
 shutil.rmtree(folder, ignore_errors=True)
 check(True, "the windows of 1.44")
 
+# 1.47: the request to stay awake.
+winnet.keep_awake(True)
+winnet.keep_awake(False)
+check(True, "sleep is put off and allowed again")
+
 print("all Windows checks passed, version", core.VERSION)

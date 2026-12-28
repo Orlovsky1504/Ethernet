@@ -74,6 +74,18 @@ def process_path(pid):
         k.CloseHandle(handle)
 
 
+def keep_awake(on):
+    """Put off the sleep of the computer, or allow it again. The request
+    belongs to the calling thread and ends with it."""
+    k = system_dll("kernel32")
+    k.SetThreadExecutionState.restype = C.c_uint32
+    k.SetThreadExecutionState.argtypes = [C.c_uint32]
+    continuous, system_required = 0x80000000, 0x00000001
+    if not k.SetThreadExecutionState(
+            continuous | (system_required if on else 0)):
+        raise OSError("Windows не приняла запрет сна")
+
+
 class IPOptions(C.Structure):
     _fields_ = [("Ttl", C.c_uint8), ("Tos", C.c_uint8), ("Flags", C.c_uint8),
                 ("OptionsSize", C.c_uint8), ("OptionsData", C.c_void_p)]

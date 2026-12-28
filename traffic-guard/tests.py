@@ -12,9 +12,12 @@ import queue
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import shutil
 import spark_ui
+import wave
+import wave_ui
 import spark
 import threading
 import time
@@ -7296,6 +7299,159 @@ class Version146WindowTests(unittest.TestCase):
     def test_functions_are_in_the_search(self):
         titles = [t for t, _ in self.app.functions()]
         for title, _ in self.app.spark_functions():
+            self.assertIn(title, titles)
+
+
+class Version147Tests(unittest.TestCase):
+    """The fixes of 1.47 and the logic of its tools."""
+
+    def test_copy_does_not_count_pruned_days_twice(self):
+        start = datetime.date(2026, 1, 1)
+        dates = [(start + datetime.timedelta(days=i)).isoformat()
+                 for i in range(core.KEEP_DAYS + 1)]
+        data = {"days": {d: {"a.exe": [1, 1]} for d in dates[1:]},
+                "archive": {"2026-01": [31, 31]}}
+        backup = {"days": {d: {"a.exe": [1, 1]} for d in dates[:-1]},
+                  "hours": {dates[0]: [1] * 24},
+                  "archive": {"2026-01": [31, 31]}}
+        self.assertEqual(spark.merge_history(data, backup), (0, 0))
+        self.assertEqual(data["archive"]["2026-01"], [31, 31])
+        self.assertNotIn(dates[0], data["days"])
+        self.assertNotIn(dates[0], data.get("hours", {}))
+
+    def test_dates_at_the_ends_of_the_calendar_are_dropped(self):
+        cleaned = core.clean_state({"days": {
+            "0001-01-01": {"a.exe": [1, 1]}, "9999-12-31": {"a.exe": [1, 1]},
+            "2026-01-01": {"a.exe": [1, 1]}}})
+        self.assertEqual(list(cleaned["days"]), ["2026-01-01"])
+
+    def test_awake_needs_a_steady_transfer_and_ends_in_silence(self):
+        awake = wave.Awake()
+        fast = wave.AWAKE_SPEED
+        self.assertFalse(awake.feed(10 * fast, 1))  # a single burst
+        self.assertFalse(awake.feed(0, 1))
+        for _ in range(wave.AWAKE_AFTER):
+            held = awake.feed(fast, 1)
+        self.assertTrue(held)
+        for _ in range(wave.AWAKE_QUIET - 1):
+            self.assertTrue(awake.feed(0, 1))
+        self.assertFalse(awake.feed(0, 1))
+
+    def test_quota_is_spent(self):
+        quotas = {"a.exe": [100, 100], "b.exe": [100, 100]}
+        self.assertEqual(wave.spend(quotas, {"a.exe": (30, 30)}), [])
+        self.assertEqual(wave.spend(quotas, {"a.exe": (30, 30)}), ["a.exe"])
+        self.assertEqual(quotas, {"a.exe": [100, 0], "b.exe": [100, 100]})
+
+    def test_address_change(self):
+        known = {}
+        self.assertIsNone(wave.address_change(known, "1.2.3.4"))
+        self.assertIsNone(wave.address_change(known, "1.2.3.4"))
+        self.assertIsNone(wave.address_change(known, "2001:db8::1"))
+        self.assertIsNone(wave.address_change(known, "2001:db8::ffff"))
+        self.assertEqual(wave.address_change(known, "2001:db9::1"),
+                         "2001:db8::ffff")
+        self.assertEqual(wave.address_change(known, "5.6.7.8"), "1.2.3.4")
+        self.assertIsNone(wave.address_change(known, "junk"))
+
+    def test_month_against_the_previous_one(self):
+        days = {"2026-02-01": {"a.exe": [0, 1000]},
+                "2026-02-20": {"a.exe": [0, 9999]},  # after the same day
+                "2026-03-02": {"a.exe": [0, 1500], "b.exe": [0, 500]}}
+        lines = "\n".join(wave.month_lines({"days": days}, "2026-03-05"))
+        self.assertIn("Изменение: +100%", lines)
+        self.assertIn("b.exe", lines)
+        self.assertNotIn("неполное", lines)
+        self.assertIn("сравнить пока не с чем", "\n".join(
+            wave.month_lines({"days": {}}, "2026-03-31")))
+
+
+class Window147Tests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for patch in (mock.patch.object(main.TrafficMonitor, "start"),
+                      mock.patch.object(main.App, "tray_factory",
+                                        staticmethod(FakeTray))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.root = tk.Tk()
+        self.app = main.App(self.root,
+                            data_path=os.path.join(folder.name, "s.json"))
+        self.addCleanup(self.destroy)
+        self.program = os.path.join(folder.name, "a.exe")
+        open(self.program, "w").close()
+        self.app.paths["a.exe"] = [self.program]
+
+    def destroy(self):
+        try:
+            self.app.stop_tick()
+            self.app.stop_tray()
+            self.root.update_idletasks()
+            self.root.destroy()
+        except tk.TclError:
+            pass
+
+    def test_program_is_paused_after_its_volume(self):
+        app = self.app
+        app.set_quota("a.exe", 1)
+        with mock.patch.object(main.winnet, "block") as block, \
+                mock.patch.object(app, "alert"):
+            app.quota_step({"a.exe": (0, 600 * 1024)})
+            block.assert_not_called()
+            app.quota_step({"a.exe": (0, 600 * 1024)})
+        self.assertIn("a.exe", app.store.data["blocked"])
+        self.assertGreater(app.store.data["pause"]["a.exe"], time.time())
+        self.assertEqual(app.store.data["quotas"], {})
+
+    def test_failed_pause_is_told_once_and_stays_owed(self):
+        app = self.app
+        app.set_quota("a.exe", 1)
+        with mock.patch.object(main.winnet, "block", side_effect=OSError("x")), \
+                mock.patch.object(main.winnet, "is_blocked",
+                                  return_value=False), \
+                mock.patch.object(app, "alert") as alert:
+            app.quota_step({"a.exe": (0, 2 * 1024 * 1024)})
+            app.quota_retry["a.exe"] = 0
+            app.quota_step({})
+        alert.assert_called_once()
+        self.assertIn("a.exe", app.store.data["quotas"])
+
+    def test_new_settings_survive_a_restart(self):
+        app = self.app
+        app.set_quota("a.exe", 5)
+        app.store.data.update(keep_awake=True, ip_watch=True,
+                              ip_last={"4": "1.2.3.4"})
+        app.store.save()
+        loaded = core.Store(app.store.path)
+        self.assertIsNone(loaded.damaged_copy)
+        for key in ("quotas", "keep_awake", "ip_watch", "ip_last"):
+            self.assertEqual(loaded.data[key], app.store.data[key])
+
+    def test_sleep_is_put_off_and_allowed_again(self):
+        app = self.app
+        app.store.data["keep_awake"] = True
+        with mock.patch.object(main.winnet, "keep_awake") as keep:
+            for _ in range(wave.AWAKE_AFTER + 1):
+                app.awake_step({"a.exe": (0, wave.AWAKE_SPEED)}, 1)
+            keep.assert_called_once_with(True)
+            with mock.patch.object(wave_ui.messagebox, "showinfo"):
+                app.toggle_awake()
+            keep.assert_called_with(False)
+
+    def test_changed_address_is_reported(self):
+        app = self.app
+        app.store.data["ip_watch"] = True
+        with mock.patch.object(app, "alert") as alert:
+            app.address_found("1.2.3.4")
+            app.address_found(None)
+            alert.assert_not_called()
+            app.address_found("5.6.7.8")
+        alert.assert_called_once()
+
+    def test_functions_are_in_the_search(self):
+        titles = [t for t, _ in self.app.functions()]
+        for title, _ in self.app.wave_functions():
             self.assertIn(title, titles)
 
 

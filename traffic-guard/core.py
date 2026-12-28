@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.46.0"
+VERSION = "1.47.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 NAMELESS = "(без имени)"  # a program saved under an empty name
@@ -187,7 +187,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "speed_alert_mbit", "day_notes", "monthly_fee", "transfers",
          "transfer_mb", "transfer_alert", "peaks", "upload_day_mb",
          "upload_day_told", "new_limit", "weekly_report",
-         "weekly_report_done")
+         "weekly_report_done", "keep_awake", "ip_watch", "ip_last",
+         "quotas")
 ZOOMS = (90, 100, 115, 130, 150)  # per cent, the size of the interface
 MINI_ALPHAS = (100, 93, 80, 60)  # per cent the mini window is opaque
 
@@ -198,7 +199,10 @@ def _count(value, high=2 ** 63):
 
 def _is_date(value):
     try:
-        return datetime.date.fromisoformat(value).isoformat() == value
+        day = datetime.date.fromisoformat(value)
+        # Nothing was recorded outside of these years, and at the ends of the
+        # calendar "a week before" is no date at all.
+        return day.isoformat() == value and 1970 <= day.year <= 9000
     except (TypeError, ValueError):
         return False
 
@@ -658,6 +662,15 @@ def clean_state(loaded):
         data["weekly_report"] = loaded["weekly_report"]
     if _is_date(loaded.get("weekly_report_done")):
         data["weekly_report_done"] = loaded["weekly_report_done"]
+    for key in ("keep_awake", "ip_watch"):
+        if isinstance(loaded.get(key), bool):
+            data[key] = loaded[key]
+    if "ip_last" in loaded:
+        data["ip_last"] = section("ip_last", lambda k, v: (
+            k in ("4", "6") and isinstance(v, str) and 0 < len(v) <= 45))
+    if "quotas" in loaded:  # [allowed, left] in bytes
+        data["quotas"] = section("quotas", lambda _, v: (
+            isinstance(v, list) and len(v) == 2 and all(map(_count, v))))
     if _count(loaded.get("quiet_until"), 2 ** 33):
         data["quiet_until"] = loaded["quiet_until"]
     for key in ("p2p_before", "do_before"):
@@ -772,6 +785,7 @@ class Store:
                 | set(self.data.get("watched_apps", {}))
                 | set(self.data.get("upload_caps", {}))
                 | set(self.data.get("later", {}))
+                | set(self.data.get("quotas", {}))
                 | set(self.data.get("app_period_limits", {}))
                 | self._priority_name())
 
