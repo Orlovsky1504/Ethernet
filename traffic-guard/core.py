@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.40.0"
+VERSION = "1.41.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 NAMELESS = "(без имени)"  # a program saved under an empty name
@@ -183,7 +183,7 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "minimize_to_tray", "global_keys", "tray_told", "auto_day_limit",
          "auto_day_limit_day", "warn_percent", "favorites",
          "category_limits", "category_warned", "category_paused",
-         "download_mb")
+         "download_mb", "goal", "goal_told", "provider")
 ZOOMS = (90, 100, 115, 130, 150)  # per cent, the size of the interface
 MINI_ALPHAS = (100, 93, 80, 60)  # per cent the mini window is opaque
 
@@ -564,6 +564,17 @@ def clean_state(loaded):
     large = loaded.get("download_mb")
     if _count(large, MAX_LIMIT_MB) and large:
         data["download_mb"] = large
+    goal = loaded.get("goal")
+    if _count(goal, 90) and goal >= 5:
+        data["goal"] = goal
+    told = loaded.get("goal_told")
+    if (isinstance(told, list) and len(told) == 2 and _is_date(told[0])
+            and _count(told[1], 100)):
+        data["goal_told"] = told
+    if "provider" in loaded:
+        data["provider"] = section("provider", lambda k, v: (
+            k in ("name", "phone", "contract", "note")
+            and isinstance(v, str) and 0 < len(v) <= NOTE_LENGTH))
     percent = loaded.get("warn_percent")
     if _count(percent, 100) and percent in WARN_CHOICES:
         data["warn_percent"] = percent

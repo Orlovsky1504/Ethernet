@@ -185,8 +185,18 @@ class Comfort:
                 self.alert("Не удалось заблокировать", f"{name}: {error}")
         elif action:
             # Shutting down wins if two downloads asked for different things.
-            if self.power is None or action == "off":
-                self.power = [action, None]
+            self.request_power(action)
+
+    def request_power(self, action, reason=None):
+        """Begin the minute before sleep or shutdown. A pending countdown is
+        replaced only by a shutdown that outranks its sleep."""
+        if self.power and (action != "off" or self.power[0] == "off"):
+            return
+        self.close_countdown()  # or it keeps the title of the other reason
+        self.__dict__.pop("power_reason", None)
+        if reason:
+            self.power_reason = reason
+        self.power = [action, None]
 
     # (title of the countdown, ending of the journal line)
     power_reason = ("Загрузка закончена", "после загрузки")

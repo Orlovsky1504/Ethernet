@@ -31,6 +31,7 @@ import bonus_ui
 import atlas
 import atlas_ui
 import compass
+import craft
 import core
 import layout
 import guard
@@ -6228,6 +6229,124 @@ class Version40WindowTests(unittest.TestCase):
     def test_shortcuts_with_caps_lock(self):
         for key in ("<Control-H>", "<Control-U>"):
             self.assertTrue(self.app.root.bind(key), key)
+
+
+class Version141Logic(unittest.TestCase):
+    DAY = "2026-12-23"  # a Wednesday
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.store = core.Store(os.path.join(folder.name, "s.json"))
+
+    def add(self, name, day, mb):
+        self.store.add(name, 0, mb * 1024 * 1024, day=day)
+
+    def test_habits(self):
+        for day in ("2026-12-20", "2026-12-21", "2026-12-22"):
+            self.add("a.exe", day, 10)
+        self.add("once.exe", "2026-12-22", 500)
+        self.add("today.exe", self.DAY, 500)
+        count, rows = craft.habits(self.store, self.DAY)
+        self.assertEqual((count, rows), (3, [("a.exe", 3, 30 * 1024 * 1024)]))
+
+    def test_compare(self):
+        self.add("a.exe", "2026-12-22", 1)
+        self.add("b.exe", self.DAY, 2)
+        self.assertEqual(craft.compare(self.store, "a.exe", "b.exe", 7, self.DAY),
+                         [(self.DAY, 0, 2 * 1024 * 1024),
+                          ("2026-12-22", 1024 * 1024, 0)])
+
+    def test_weekly_goal_warns_once_a_level(self):
+        self.store.data["goal"] = 10
+        self.add("a.exe", "2026-12-14", 1000)  # Monday of the week before
+        self.add("a.exe", "2026-12-21", 800)
+        self.assertEqual(craft.goal_notice(self.store, self.DAY), 80)
+        self.assertIsNone(craft.goal_notice(self.store, self.DAY))
+        self.add("a.exe", self.DAY, 200)
+        self.assertEqual(craft.goal_notice(self.store, self.DAY), 100)
+        self.assertIn("превышена", craft.goal_line(craft.week(self.store, self.DAY)))
+
+    def test_weekly_goal_waits_for_a_whole_week(self):
+        self.store.data["goal"] = 10
+        self.add("a.exe", "2026-12-17", 1000)
+        self.assertIsNone(craft.week(self.store, self.DAY)["target"])
+        self.assertIsNone(craft.goal_notice(self.store, self.DAY))
+
+    def test_new_settings_are_validated_and_exported(self):
+        clean = core.clean_state({"goal": 200, "goal_told": [1, 2], "provider": {
+            "name": "N", "phone": 5, "other": "x"}})
+        self.assertNotIn("goal", clean)
+        self.assertNotIn("goal_told", clean)
+        self.assertEqual(clean["provider"], {"name": "N"})
+        data = {"goal": 10, "provider": {"name": "N"}, "download_mb": 2048}
+        self.assertEqual(tools.read_backup(tools.backup_text(data)),
+                         {"limits": {}, **data})
+
+    def test_average_of_the_last_hour_right_after_the_start(self):
+        recent = pulse.Recent()
+        recent.add({"a.exe": (0, 100)}, 1000.0)
+        self.assertEqual(recent.seconds(60, 1009.0), 10)
+        self.assertEqual(recent.seconds(5, 5000.0), 300)
+
+    def test_removed_statistics_leave_the_last_hour(self):
+        recent = pulse.Recent()
+        recent.add({"a.exe": (0, 1), "b.exe": (0, 2)}, 60.0)
+        recent.forget("a.exe")
+        self.assertEqual(recent.rows(5, 60.0), [("b.exe", 0, 2)])
+        recent.forget()
+        self.assertEqual(recent.rows(5, 60.0), [])
+
+    def test_group_limit_warns_again_after_removal(self):
+        data = self.store.data
+        data["category_warned"] = {core.CLOUD: ["2026-12-23", 100]}
+        overview.forget_program(data, "onedrive.exe")
+        self.assertEqual(data["category_warned"], {})
+        data["category_warned"] = {core.GAMES: ["2026-12-23", 100]}
+        overview.clear_history(data)
+        self.assertNotIn("category_warned", data)
+
+
+class Version141Window(Version14Tests):
+    def test_countdown_of_a_shutdown_outranks_a_sleep_timer(self):
+        self.app.power = ["off", None]
+        self.app.sleep_timer = (0.0, "sleep")
+        self.app.sleep_step()
+        self.assertEqual(self.app.power[0], "off")
+        self.app.power = ["sleep", None]
+        self.app.request_power("off", ("Сработал таймер", "по таймеру"))
+        self.assertEqual(self.app.power[0], "off")
+        self.assertEqual(self.app.power_reason[1], "по таймеру")
+        self.app.cancel_power()
+        self.app.request_power("sleep")
+        self.assertEqual(self.app.power_reason[1], "после загрузки")
+
+    def test_new_windows(self):
+        for day in range(1, 6):
+            date = (datetime.date.today()
+                    - datetime.timedelta(days=day)).isoformat()
+            for name in ("a.exe", "b.exe"):
+                self.app.store.add(name, 0, 5 * 1024 * 1024, day=date)
+        self.app.show_habits()
+        self.assertTrue(self.app.habits_tree.exists("a.exe"))
+        self.app.show_compare()
+        self.assertEqual(len(self.app.compare_lines()), 8)
+        self.app.show_provider()
+        self.app.provider_fields["phone"].insert(0, " 8 800 ")
+        self.app.save_provider()
+        self.assertEqual(self.app.store.data["provider"], {"phone": "8 800"})
+        with mock.patch("craft_ui.simpledialog.askinteger", return_value=20), \
+                mock.patch("craft_ui.messagebox.showinfo"):
+            self.app.ask_goal()
+        self.assertIn("Цель недели", "\n".join(self.app.overview_text()))
+
+    def test_windows_pages_open(self):
+        with mock.patch.object(main.winnet, "open_page") as page, \
+                mock.patch.object(main.winnet, "open_tool") as tool:
+            for title, action in self.app.craft_functions():
+                if title.startswith("Открыть в Windows"):
+                    action()
+        self.assertEqual((page.call_count, tool.call_count), (4, 2))
 
 
 if __name__ == "__main__":

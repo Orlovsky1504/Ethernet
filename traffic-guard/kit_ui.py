@@ -8,6 +8,7 @@ import urllib.request
 from tkinter import filedialog, messagebox, simpledialog
 
 import core
+import craft
 import journal
 import kit
 import winnet
@@ -166,6 +167,9 @@ class Kit:
                 self.store.data,
                 f"{platform.system()} {platform.release()} "
                 f"({platform.version()})", *facts)
+            own = craft.provider_lines(self.store.data)
+            if own:
+                lines += ["", *own]
             self.kit_window(
                 "Для техподдержки", lines,
                 (("Сохранить…", lambda: self.save_text(

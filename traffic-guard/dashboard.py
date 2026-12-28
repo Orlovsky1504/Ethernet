@@ -220,6 +220,7 @@ class Dashboard:
         overview.forget_program(self.store.data, name)
         self.store.keep_operator_figure(recorded)
         self.session_apps.pop(name, None)
+        self.recent.forget(name)
         self.log_event(f"Удалена статистика: {name}")
         self.refresh()
 
@@ -232,6 +233,7 @@ class Dashboard:
             return
         overview.clear_history(self.store.data)
         self.picked_day = None
+        self.recent.forget()
         self.reset_session()
         self.log_event("История трафика очищена")
         self.refresh()

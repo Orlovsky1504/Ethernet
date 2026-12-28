@@ -369,6 +369,11 @@ def open_page(url):
     subprocess.Popen([explorer, url])
 
 
+def open_tool(name, *arguments):
+    """Start a tool of Windows by its full path."""
+    subprocess.Popen([system_exe(name), *arguments])
+
+
 def search_web(query):
     """Search the web, without giving the browser our administrator rights."""
     system32 = os.path.normpath(system_exe())

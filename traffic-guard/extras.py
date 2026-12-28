@@ -434,13 +434,16 @@ class Extras:
                     "week_limit", "app_period_limits", "period_report",
                     "warn_percent", "favorites", "category_limits",
                     "tray_off", "close_to_tray", "minimize_to_tray",
-                    "global_keys", "auto_day_limit"):
+                    "global_keys", "auto_day_limit", "download_mb", "goal",
+                    "provider"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
         if "week_limit" in settings:
             data.pop("week_warned", None)
         if "category_limits" in settings:
             data.pop("category_warned", None)
+        if "goal" in settings:
+            data.pop("goal_told", None)
         if "app_period_limits" in settings:
             data.pop("app_period_warned", None)
         self.monitor.skip_lan = bool(data.get("skip_lan"))

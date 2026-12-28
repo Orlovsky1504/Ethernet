@@ -25,6 +25,7 @@ from advice_ui import Advice
 from auto import AutoLimit
 from beacon_ui import Beacon
 from bonus_ui import Bonus
+from craft_ui import Craft
 from care_ui import Care
 from comfort import Comfort
 from compass_ui import Compass
@@ -75,7 +76,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
+class App(Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
           Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features,
           Polish, More, Dashboard, Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
@@ -139,6 +140,7 @@ class App(Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
         self.init_compass()
         self.init_stars()
         self.init_pulse()
+        self.init_craft()
         self.init_tray()
         root.report_callback_exception = self.report_error
         self.save_failed = False
@@ -596,6 +598,7 @@ class App(Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
             self.compass_step,
             self.stars_step,
             self.pulse_step,
+            self.craft_step,
             self.tray_step,
         ]
         for step in steps:
