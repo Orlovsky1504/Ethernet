@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.43.0"
+VERSION = "1.44.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 NAMELESS = "(без имени)"  # a program saved under an empty name
@@ -184,7 +184,9 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "auto_day_limit_day", "warn_percent", "favorites",
          "category_limits", "category_warned", "category_paused",
          "download_mb", "goal", "goal_told", "provider", "hour_limit_mb",
-         "speed_alert_mbit", "day_notes", "monthly_fee")
+         "speed_alert_mbit", "day_notes", "monthly_fee", "transfers",
+         "transfer_mb", "transfer_alert", "peaks", "upload_day_mb",
+         "upload_day_told")
 ZOOMS = (90, 100, 115, 130, 150)  # per cent, the size of the interface
 MINI_ALPHAS = (100, 93, 80, 60)  # per cent the mini window is opaque
 
@@ -556,6 +558,11 @@ def clean_state(loaded):
         data["seen_version"] = loaded["seen_version"][:NOTE_LENGTH]
     if loaded.get("theme") in ("dark", "light"):
         data["theme"] = loaded["theme"]
+    upload = loaded.get("upload_day_mb")
+    if _count(upload, MAX_LIMIT_MB) and upload:
+        data["upload_day_mb"] = upload
+    if _is_date(loaded.get("upload_day_told")):
+        data["upload_day_told"] = loaded["upload_day_told"]
     week = loaded.get("week_limit")
     if _count(week, MAX_LIMIT_MB) and week:
         data["week_limit"] = week
