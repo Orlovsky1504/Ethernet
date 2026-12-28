@@ -111,7 +111,12 @@ class Order:
 
     def copy_weeks(self):
         lines = [WEEKS]
-        for row in order.week_rows(self.store):
+        rows = order.week_rows(self.store)
+        if self.weeks_window and self.weeks_window.winfo_exists():
+            shown = list(self.weeks_tree.get_children())  # as sorted there
+            rows.sort(key=lambda r: shown.index(r["start"])
+                      if r["start"] in shown else len(shown))
+        for row in rows:
             week, days, total, down, up, daily, change = order.week_values(row)
             lines.append(f"{week}: {total} (скачано {down}, отдано {up}), "
                          f"в день {daily}, дней {days}, изменение {change}")
