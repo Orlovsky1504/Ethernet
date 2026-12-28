@@ -7439,19 +7439,6 @@ class Window147Tests(unittest.TestCase):
                 app.toggle_awake()
             keep.assert_called_with(False)
 
-    def test_windows_and_itself_are_never_closed(self):
-        app = self.app
-        self.assertTrue(app.why_not_end("svchost.exe", [self.program]))
-        self.assertTrue(app.why_not_end("python", [sys.executable]))
-        self.assertTrue(app.why_not_end("a.exe", []))
-        self.assertIsNone(app.why_not_end("a.exe", [self.program]))
-        with mock.patch.object(wave_ui.messagebox, "askyesno",
-                               return_value=False), \
-                mock.patch.object(main.winnet, "end_program",
-                                  create=True) as end:
-            app.end_selected("a.exe")
-        end.assert_not_called()
-
     def test_changed_address_is_reported(self):
         app = self.app
         app.store.data["ip_watch"] = True

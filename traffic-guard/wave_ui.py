@@ -1,7 +1,5 @@
 """Window tools added in 1.47; the logic is in wave.py."""
 import datetime
-import os
-import sys
 import threading
 import time
 import urllib.request
@@ -17,7 +15,6 @@ from polish import TRACE
 AWAKE = "Не давать компьютеру уснуть, пока идёт загрузка"
 ADDRESS = "Сообщать о смене внешнего IP-адреса"
 QUOTA = "Остановить программу после объёма"
-END = "Закрыть программу"
 MONTHS = "Этот месяц против прошлого на то же число"
 RETRY = 60  # seconds before a failed pause is tried again
 
@@ -137,47 +134,6 @@ class Wave:
             self.quota_retry.pop(name, None)
             self.save()
 
-    # ----- close a running program -------------------------------------------
-    def why_not_end(self, name, paths):
-        """A reason not to close it, or None."""
-        windows = os.path.normcase(os.environ.get("SystemRoot",
-                                                  r"C:\Windows")) + os.sep
-        if (name in core.PROTECTED or name == core.UNKNOWN
-                or any(os.path.normcase(p).startswith(windows) for p in paths)):
-            return f"«{name}» — часть Windows, закрывать её нельзя."
-        own = os.path.normcase(sys.executable)
-        if any(os.path.normcase(p) == own for p in paths):
-            return "Это сама TrafficGuard: для выхода есть кнопка в меню."
-        if not paths:
-            return f"Путь к {name} неизвестен."
-        return None
-
-    def end_selected(self, name=None):
-        name = name or self.selected()
-        if not name:
-            return
-        paths = self.known_paths(name)
-        reason = self.why_not_end(name, paths)
-        if reason:
-            messagebox.showinfo(END, reason)
-            return
-        if not messagebox.askyesno(END, (
-                f"Закрыть {name} принудительно?\n\nНесохранённые данные этой "
-                "программы пропадут. Доступ в сеть не меняется: программу "
-                "можно запустить снова."), icon="warning", default="no"):
-            return
-        try:
-            closed, failed = winnet.end_program(paths)
-        except (OSError, AttributeError) as error:
-            messagebox.showerror(END, str(error))
-            return
-        if closed:
-            self.log_event(f"Программа закрыта: {name}")
-        if failed:
-            messagebox.showerror(END, f"Не удалось закрыть процессов: {failed}.")
-        elif not closed:
-            messagebox.showinfo(END, f"{name} сейчас не запущена.")
-
     # ----- the external address ----------------------------------------------
     def address_step(self):
         if (not self.store.data.get("ip_watch") or self.address_asking
@@ -240,7 +196,6 @@ class Wave:
             (mark("ip_watch", ADDRESS), self.toggle_address_watch),
             (MONTHS, self.show_month_compare),
             (f"{QUOTA}: выбранную…", self.ask_quota),
-            (f"{END}: выбранную…", self.end_selected),
             # Listed under "what is switched on" too.
             *((f"✓ {QUOTA}: {name}, осталось {core.human(left)}",
                lambda n=name: self.ask_quota(n))
@@ -251,7 +206,7 @@ class Wave:
 
     def add_home_menu(self, menu):
         super().add_home_menu(menu)
-        inner = self.submenu(menu, "Загрузки, программы и адрес")
+        inner = self.submenu(menu, "Загрузки, адрес и расход")
         for title, command in self.wave_functions():
             inner.add_command(label=title, command=command)
 
@@ -265,8 +220,6 @@ class Wave:
             label=(f"✓ Пауза после объёма: осталось {core.human(item[1])}…"
                    if item else "Пауза после ещё N МБ…"),
             command=lambda: self.ask_quota(name))
-        menu.add_command(label="Закрыть программу…",
-                         command=lambda: self.end_selected(name))
 
     def close(self):
         super().close()
