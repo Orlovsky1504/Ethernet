@@ -69,6 +69,8 @@ import finishing
 import game
 import main
 import meter
+import order
+import order_ui
 import speed
 import stars
 import toolbox
@@ -6837,6 +6839,168 @@ class Version43WindowTests(unittest.TestCase):
         self.assertTrue(app.channel_wait)
         self.assertIn("✓ Сообщить, когда канал освободится",
                       [t for t, _ in app.functions()])
+
+
+class Version144Tests(unittest.TestCase):
+    def store(self, state=None):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = os.path.join(folder.name, "s.json")
+        if state is not None:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(state, f)
+        return core.Store(path)
+
+    def test_damaged_log_and_records_do_not_reach_the_program(self):
+        for key, value in (("transfers", 1), ("peaks", "a"),
+                           ("transfer_mb", "a"), ("transfer_alert", 3),
+                           ("upload_day_mb", "a"), ("upload_day_told", 5)):
+            store = self.store({key: value})
+            self.assertNotIn(key, store.data, key)
+            self.assertIsNotNone(store.damaged_copy, key)
+
+    def test_every_cleaned_key_is_known(self):
+        source = inspect.getsource(core.clean_state)
+        for key in ("transfers", "transfer_mb", "transfer_alert", "peaks",
+                    "upload_day_mb", "upload_day_told"):
+            self.assertIn(f'"{key}"', source)
+            self.assertIn(key, core.KNOWN)
+
+    def test_cells_are_sorted_by_what_they_stand_for(self):
+        def ordered(*cells, **options):
+            return order.sorted_items([(c, c) for c in cells], False,
+                                      today=datetime.date(2026, 1, 5),
+                                      **options)
+
+        for cells in (("900.0 МБ", "1.5 ГБ", "1.0 ТБ"),
+                      ("45 с", "2 мин 3 с", "1 ч 5 мин"),
+                      ("31.12 10:00", "01.01 09:00", "01.01 10:00"),
+                      ("-5%", "+3%", "+27%"),
+                      ("9.0 МБ/с", "80.0 Мбит/с")):
+            self.assertEqual(ordered(*reversed(cells)), list(cells))
+        self.assertEqual(ordered("a10", "a9", "—", names=True),
+                         ["a9", "a10", "—"])
+        self.assertEqual(ordered("1e3", "200", names=True), ["1e3", "200"])
+        # An empty cell stays last in both directions.
+        self.assertEqual(order.sorted_items(
+            [(1, "—"), (2, "1 Б"), (3, "2 Б")], True), [3, 2, 1])
+        self.assertIsNone(order.value_of("99.99"))
+        self.assertIsNone(order.value_of("chrome.exe"))
+
+    def test_search_typed_with_the_other_layout(self):
+        texts = ["chrome.exe", "браузер"]
+        self.assertEqual(order.search_variant("сркщ", texts), "chro")
+        self.assertEqual(order.search_variant(",hfep", texts), "брауз")
+        self.assertEqual(order.search_variant("chr", texts), "chr")
+        self.assertEqual(order.search_variant("zzz", texts), "zzz")
+
+    def test_weeks(self):
+        store = self.store()
+        store.add("a.exe", 0, 100, day="2026-01-01")   # Thursday
+        store.add("a.exe", 50, 250, day="2026-01-06")
+        rows = order.week_rows(store, day="2026-01-07")
+        self.assertEqual([r["start"] for r in rows],
+                         ["2026-01-05", "2025-12-29"])
+        self.assertEqual(rows[0]["change"], 200)
+        self.assertIsNone(rows[1]["change"])
+        self.assertEqual(order.week_values(rows[0])[0], "05.01–11.01")
+        self.assertIn("2026-01-05;2026-01-11;1;50;250", order.weeks_csv(rows))
+        self.assertEqual(order.week_rows(self.store()), [])
+
+    def test_upload_of_the_day_is_reported_once(self):
+        data = {"upload_day_mb": 1}
+        self.assertIsNone(order.upload_reached(data, order.MB - 1, "d"))
+        self.assertEqual(order.upload_reached(data, order.MB, "d"), 1)
+        self.assertIsNone(order.upload_reached(data, 2 * order.MB, "d"))
+        self.assertEqual(order.upload_reached(data, order.MB, "e"), 1)
+
+    def test_totals_of_the_log_and_the_corners(self):
+        records = [[0, 5, "a", 1, 9, 1], [9, 5, "b", 0, 99, 1],
+                   [20, 5, "a", 0, 10, 1]]
+        self.assertEqual(order.transfer_summary(records),
+                         [("b", 1, 99, 5), ("a", 2, 20, 10)])
+        self.assertEqual(order.corner("lt", 100, 50, 800, 600), (12, 12))
+        self.assertEqual(order.corner("rb", 100, 50, 800, 600), (688, 490))
+
+
+class Version144WindowTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = tk.Tk()
+        self.addCleanup(self.root.destroy)
+        for target, name in ((main.TrafficMonitor, "start"),
+                             (main.App, "start_tray"),
+                             (main.App, "tick")):
+            patch = mock.patch.object(target, name)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.app = main.App(self.root, os.path.join(folder.name, "s.json"))
+        self.app.alert = mock.Mock()
+
+    def records(self, *names):
+        return [[1000 + i, 5, name, 0, (i + 1) * order.MB, 1]
+                for i, name in enumerate(names)]
+
+    def cells(self, table, column):
+        return [table.set(item, column) for item in table.get_children()]
+
+    def test_chosen_transfer_stays_chosen_when_a_new_one_arrives(self):
+        app = self.app
+        app.store.data["transfers"] = self.records("a", "b")
+        app.show_transfers()
+        app.transfers_tree.selection_set("1")  # "a", the older one
+        app.keep_transfers(self.records("c"))
+        chosen = app.transfers_tree.selection()
+        self.assertEqual(app.transfers_tree.set(chosen[0], "app"), "a")
+
+    def test_log_is_searched_and_stays_sorted(self):
+        app = self.app
+        app.store.data["transfers"] = self.records("bb", "aa", "cc")
+        app.show_transfers()
+        table = app.transfers_tree
+        app.sort_table(table, "size")
+        self.assertEqual(self.cells(table, "app"), ["cc", "aa", "bb"])
+        app.sort_table(table, "size")
+        app.keep_transfers([[2000, 5, "dd", 0, 10, 1]])
+        self.assertEqual(self.cells(table, "app"), ["dd", "bb", "aa", "cc"])
+        self.assertTrue(table.heading("size", "text").endswith("▲"))
+        app.transfers_query.set("фф")  # "aa" with the Russian layout
+        self.assertEqual(self.cells(table, "app"), ["aa"])
+        table.selection_set(table.get_children()[0])
+        app.reveal = mock.Mock()
+        app.reveal_transfer()
+        app.reveal.assert_called_once_with("aa")
+
+    def test_weeks_window_and_upload_limit(self):
+        app = self.app
+        app.store.add("a.exe", 3 * order.MB, 1)
+        app.show_weeks()
+        self.assertEqual(len(app.weeks_tree.get_children()), 1)
+        app.set_upload_day(2)
+        app.upload_day_step()
+        app.upload_day_step()
+        app.alert.assert_called_once()
+        self.assertIn("✓ Лимит отдачи за день: 2 МБ…",
+                      [t for t, _ in app.functions()])
+        self.assertIn("upload_day_mb", tools.backup_text(app.store.data))
+
+    def test_every_text_window_can_be_saved(self):
+        app = self.app
+        app.save_text = mock.Mock()
+        field = app.text_window("Отчёт", ["строка"])
+        buttons = [w for frame in field.master.winfo_children()
+                   for w in frame.winfo_children()
+                   if str(w.cget("text")) == "Сохранить…"]
+        self.assertEqual(len(buttons), 1)
+        buttons[0].invoke()
+        self.assertEqual(app.save_text.call_args[0][3], "строка\n")
+
+    def test_search_of_the_table_with_the_other_layout(self):
+        app = self.app
+        app.store.add("chrome.exe", 1, 1)
+        app.search.set("сркщ")
+        self.assertEqual(app.tree.get_children(), ("chrome.exe",))
 
 
 if __name__ == "__main__":

@@ -3,11 +3,13 @@ import os
 import platform
 import sys
 import time
-from tkinter import filedialog, messagebox
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
 
 import core
 import dashboard
 import handy
+import order
 import transfer
 
 TITLE = "Журнал загрузок"
@@ -19,6 +21,8 @@ class Transfers:
 
     transfers_window = None
     channel_wait = tracker = None
+    transfers_query = None
+    transfer_shown = ()  # the records behind the rows of the table
 
     def init_transfers(self):
         self.transfers_window = None
@@ -83,9 +87,20 @@ class Transfers:
             self.fill_transfers()
             self.raise_window(self.transfers_window)
             return
-        self.transfers_window, box = self.tool_window(TITLE, 840, 480)
+        self.transfers_window, box = self.tool_window(TITLE, 900, 480)
         self.transfers_hint = self.craft_hint(box, "")
+        px = self.theme.px
+        search = ttk.Frame(box)
+        search.pack(fill="x", pady=(0, px(8)))
+        ttk.Label(search, text="Найти программу", style="Muted.TLabel").pack(
+            side="left")
+        self.transfers_query = tk.StringVar(master=self.root)
+        ttk.Entry(search, textvariable=self.transfers_query, width=24).pack(
+            side="left", padx=px(8))
+        self.transfers_query.trace_add(
+            "write", lambda *_: self.fill_transfers())
         self.craft_bar(box, ("Показать в таблице", self.reveal_transfer),
+                       ("По программам", self.show_transfer_summary),
                        ("Копировать", self.copy_transfers),
                        ("CSV…", self.export_transfers),
                        ("Порог…", self.ask_transfer_size),
@@ -99,32 +114,63 @@ class Transfers:
         table.bind("<Return>", lambda _: self.reveal_transfer())
         self.fill_transfers()
 
+    def found_transfers(self):
+        """[(iid, record)] that fit the search, the newest first. iid: the
+        place counted from the newest of all records."""
+        records = list(enumerate(
+            reversed(self.store.data.get("transfers", []))))
+        window = self.transfers_window
+        if not (window and window.winfo_exists() and self.transfers_query):
+            return records
+        query = self.transfers_query.get().strip().lower()
+        query = order.search_variant(query, [r[2] for _, r in records])
+        return [(i, r) for i, r in records if query in r[2].lower()]
+
+    def transfer_values(self, record):
+        when, name, way, size, lasted, average, peak = transfer.row(record)
+        return (name, when, way, size, lasted, self.rate(average),
+                self.rate(peak))
+
     def transfer_rows(self):
         """Values of the table, the newest first."""
-        rows = []
-        for record in reversed(self.store.data.get("transfers", [])):
-            when, name, way, size, lasted, average, peak = transfer.row(record)
-            rows.append((name, when, way, size, lasted, self.rate(average),
-                         self.rate(peak)))
-        return rows
+        return [self.transfer_values(r) for _, r in self.found_transfers()]
 
     def fill_transfers(self):
         if not (self.transfers_window and self.transfers_window.winfo_exists()):
             return
         size = transfer.threshold_mb(self.store.data)
-        rows = self.transfer_rows()
+        found = self.found_transfers()
+        total = sum(r[3] + r[4] for _, r in found)
         self.transfers_hint.config(text=(
             f"Загрузки и отдачи от {core.limit_size(size)}: кто, когда и "
             "сколько. Запись появляется, когда передача закончилась."
             if size else "Журнал выключен. Включите его кнопкой «Порог…».")
-            + ("" if rows else " Пока записей нет."))
+            + (f" Показано: {len(found)}, всего {core.human(total)}."
+               if found else " Пока записей нет."
+               if not self.store.data.get("transfers")
+               else " Ничего не найдено."))
         table = self.transfers_tree
-        chosen = table.selection()
+        # A new record shifts the places: the chosen one is found again.
+        chosen = [self.transfer_shown[int(i)] for i in table.selection()
+                  if int(i) < len(self.transfer_shown)]
         table.delete(*table.get_children())
-        for index, values in enumerate(rows):
-            table.insert("", "end", iid=str(index), values=values)
-        if chosen and table.exists(chosen[0]):
-            table.selection_set(chosen[0])
+        for index, record in found:
+            table.insert("", "end", iid=str(index),
+                         values=self.transfer_values(record))
+        self.transfer_shown = list(
+            reversed(self.store.data.get("transfers", [])))
+        for index, record in found:
+            if chosen and record is chosen[0]:
+                table.selection_set(str(index))
+
+    def show_transfer_summary(self):
+        records = [r for _, r in self.found_transfers()]
+        lines = [f"{name}: {core.human(size)}, записей {count}, "
+                 f"всего {transfer.length(seconds)}"
+                 for name, count, size, seconds
+                 in order.transfer_summary(records)]
+        self.text_window("Загрузки по программам",
+                         lines or ["В журнале загрузок пока нет записей."])
 
     def reveal_transfer(self):
         chosen = self.transfers_tree.selection()

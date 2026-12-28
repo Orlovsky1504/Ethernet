@@ -186,7 +186,7 @@ def forget_program(data, name):
     data.get("warned", {}).pop(name, None)
     data.get("app_period_warned", {}).pop(name, None)
     data.get("category_warned", {}).pop(core.HINTS.get(name), None)
-    for key in ("milestone_done", "week_warned", "goal_told"):
+    for key in ("milestone_done", "week_warned", "goal_told", "upload_day_told"):
         data.pop(key, None)
     if "transfers" in data:
         data["transfers"] = [r for r in data["transfers"] if r[2] != name]
@@ -203,6 +203,6 @@ def clear_history(data):
                 "unusual_done", "game_sessions", "net_usage",
                 "metered_warned", "metered_month_warned", "carry", "mark",
                 "week_warned", "app_period_warned",
-                "category_warned", "goal_told", "transfers", "peaks"):
+                "category_warned", "goal_told", "upload_day_told", "transfers", "peaks"):
         data.pop(key, None)
     data["alerted"] = {}

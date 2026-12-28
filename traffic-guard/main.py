@@ -39,6 +39,8 @@ from finishing_ui import Finishing
 from game_ui import Game
 from guard_ui import Guard
 from mobile_ui import Mobile
+import order
+from order_ui import Order
 from places_ui import Places
 from handy import Handy
 from helpers_ui import Helpers
@@ -78,7 +80,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
+class App(Order, Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
           Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features,
           Polish, More, Dashboard, Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
@@ -145,6 +147,7 @@ class App(Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, F
         self.init_craft()
         self.init_shine()
         self.init_transfers()
+        self.init_order()
         self.init_tray()
         root.report_callback_exception = self.report_error
         self.save_failed = False
@@ -605,7 +608,9 @@ class App(Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, F
             self.craft_step,
             lambda: self.shine_step(elapsed),
             lambda: self.transfer_step(elapsed),
+            self.upload_day_step,
             self.tray_step,
+            self.sort_step,  # after everything that refills a table
         ]
         for step in steps:
             try:
@@ -772,6 +777,8 @@ class App(Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, F
         usage, names = self.shown_programs()
         names = self.filtered(names)
         notes = self.store.data.get("notes", {})
+        query = order.search_variant(
+            query, [*names, *(notes.get(n, "") for n in names)])
         rows = {n: self.row(n, usage) for n in self.visible(names, query)
                 if query in n.lower() or query in notes.get(n, "").lower()}
         ordered = sorted(sorted(rows), key=lambda n: rows[n][1][column],
@@ -826,7 +833,7 @@ class App(Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, F
             color = ("danger" if share >= 100 else "warn"
                      if share >= core.warn_percent(self.store.data) else "text")
             self.cards["limit"].show(
-                f"{share:.0f}%", f"из {core.human(mb * 1024 * 1024)}"
+                f"{share:.0f}%", f"из {core.limit_size(mb)}"
                 + self.limit_pace_line(mb * 1024 * 1024, sent + received),
                 self.theme.c[color])
         else:

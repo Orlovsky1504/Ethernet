@@ -207,7 +207,10 @@ class Extras:
         px, c = self.theme.px, self.theme.c
         window = self.details = tk.Toplevel(self.root, background=c["bg"])
         window.title(f"{name} — TrafficGuard")
-        window.geometry(f"{px(620)}x{px(600)}")
+        # A large size of the interface must not push it off the screen.
+        window.geometry(
+            f"{min(px(620), window.winfo_screenwidth() - 20)}x"
+            f"{min(px(600), window.winfo_screenheight() - 60)}")
         window.bind("<Escape>", lambda _: self.close_details())
         box = ttk.Frame(window, padding=px(16))
         box.pack(fill="both", expand=True)
@@ -437,9 +440,11 @@ class Extras:
                     "global_keys", "auto_day_limit", "download_mb", "goal",
                     "provider", "hour_limit_mb", "speed_alert_mbit",
                     "day_notes", "monthly_fee",
-                    "transfer_mb", "transfer_alert"):
+                    "transfer_mb", "transfer_alert", "upload_day_mb"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
+        if "upload_day_mb" in settings:
+            data.pop("upload_day_told", None)
         if "week_limit" in settings:
             data.pop("week_warned", None)
         if "category_limits" in settings:
