@@ -23,11 +23,11 @@ COMPARE_PERIODS = ((7, "7 дней"), (30, "30 дней"))
 class Craft:
     """Part of App; comes first among its bases."""
 
-    habits_window = compare_window = provider_window = None
+    habits_window = compare_window = isp_window = None
 
     def init_craft(self):
         self.habits_window = self.compare_window = None
-        self.provider_window = None
+        self.isp_window = None
 
     # ----- every second -------------------------------------------------------
     def craft_step(self):
@@ -60,7 +60,8 @@ class Craft:
         hint = ttk.Label(box, style="Muted.TLabel", text=text, justify="left")
         hint.pack(anchor="w", fill="x", pady=(0, self.theme.px(8)))
         hint.bind("<Configure>", lambda event:
-                  event.widget.config(wraplength=event.width))
+                  event.widget.config(
+                      wraplength=max(event.width - self.theme.px(4), 1)))
         return hint
 
     def craft_bar(self, box, *buttons):
@@ -202,11 +203,11 @@ class Craft:
 
     # ----- the provider -------------------------------------------------------
     def show_provider(self):
-        if self.provider_window and self.provider_window.winfo_exists():
-            self.raise_window(self.provider_window)
+        if self.isp_window and self.isp_window.winfo_exists():
+            self.raise_window(self.isp_window)
             return
         px = self.theme.px
-        self.provider_window, box = self.tool_window("Мой провайдер", 520, 400)
+        self.isp_window, box = self.tool_window("Мой провайдер", 520, 400)
         self.craft_hint(box, (
             "Чтобы не искать договор, когда нет интернета. Хранится только на "
             "этом компьютере и добавляется в «Сведения для техподдержки»."))

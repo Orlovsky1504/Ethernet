@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.41.0"
+VERSION = "1.42.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 NAMELESS = "(без имени)"  # a program saved under an empty name
@@ -183,7 +183,8 @@ KNOWN = ("days", "limits", "blocked", "alerted", "paths", "auto_blocked",
          "minimize_to_tray", "global_keys", "tray_told", "auto_day_limit",
          "auto_day_limit_day", "warn_percent", "favorites",
          "category_limits", "category_warned", "category_paused",
-         "download_mb", "goal", "goal_told", "provider")
+         "download_mb", "goal", "goal_told", "provider", "hour_limit_mb",
+         "speed_alert_mbit", "day_notes", "monthly_fee")
 ZOOMS = (90, 100, 115, 130, 150)  # per cent, the size of the interface
 MINI_ALPHAS = (100, 93, 80, 60)  # per cent the mini window is opaque
 
@@ -575,6 +576,18 @@ def clean_state(loaded):
         data["provider"] = section("provider", lambda k, v: (
             k in ("name", "phone", "contract", "note")
             and isinstance(v, str) and 0 < len(v) <= NOTE_LENGTH))
+    hour = loaded.get("hour_limit_mb")
+    if _count(hour, MAX_LIMIT_MB) and hour:
+        data["hour_limit_mb"] = hour
+    mbit = loaded.get("speed_alert_mbit")
+    if _count(mbit, 100_000) and mbit:
+        data["speed_alert_mbit"] = mbit
+    if "day_notes" in loaded:
+        data["day_notes"] = section("day_notes", lambda k, v: (
+            _is_date(k) and isinstance(v, str) and 0 < len(v) <= NOTE_LENGTH))
+    fee = loaded.get("monthly_fee")
+    if type(fee) in (int, float) and 0 < fee <= 10 ** 7:
+        data["monthly_fee"] = fee
     percent = loaded.get("warn_percent")
     if _count(percent, 100) and percent in WARN_CHOICES:
         data["warn_percent"] = percent

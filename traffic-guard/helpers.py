@@ -1,6 +1,7 @@
 """Platform independent logic added in 1.21: who holds a port, facts about
 the connection, a longer pause, speed tests as a table, the daily speed test
 and the recently used functions."""
+import re
 import time
 
 import core
@@ -114,9 +115,15 @@ def slow_notice(mbit, tariff):
 
 # ----- recently used functions -----------------------------------------------
 
+# Parts of a title that show the current value: a favourite must outlive it.
+VARYING = re.compile(
+    r"(?<=Порог большой загрузки): [^…]*(?=…)| \(тихо до \d\d:\d\d\)")
+
+
 def plain_title(title):
-    """The same title whether the function is switched on or off."""
-    return title.removeprefix("✓ ")
+    """The same title whether the function is switched on or off, and
+    whatever value it shows at the moment."""
+    return VARYING.sub("", title.removeprefix("✓ "))
 
 
 def remember(recent, title):
