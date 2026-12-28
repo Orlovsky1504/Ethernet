@@ -88,7 +88,13 @@ def merge_history(data, backup):
     Returns (bytes brought back, days changed).
     """
     added, changed, months = 0, set(), {}
+    # Days older than can be kept are in the totals of the months already, and
+    # the next save would drop them again.
+    keep = set(sorted(set(data["days"]) | set(backup.get("days", {})))
+               [-core.KEEP_DAYS:])
     for day, apps in backup.get("days", {}).items():
+        if day not in keep:
+            continue
         for name, (sent, received) in apps.items():
             old = data["days"].get(day, {}).get(name, [0, 0])
             new = [max(old[0], sent), max(old[1], received)]
@@ -101,6 +107,8 @@ def merge_history(data, backup):
                 added += new[side] - old[side]
             changed.add(day)
     for day, hours in backup.get("hours", {}).items():
+        if day not in keep:
+            continue
         old = data.setdefault("hours", {}).get(day, [0] * 24)
         data["hours"][day] = [max(a, b) for a, b in zip(old, hours)]
     # Months live longer than days: take what the copy knows, and add the

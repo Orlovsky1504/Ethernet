@@ -74,6 +74,58 @@ def process_path(pid):
         k.CloseHandle(handle)
 
 
+def keep_awake(on):
+    """Put off the sleep of the computer, or allow it again. The request
+    belongs to the calling thread and ends with it."""
+    k = system_dll("kernel32")
+    k.SetThreadExecutionState.restype = C.c_uint32
+    k.SetThreadExecutionState.argtypes = [C.c_uint32]
+    continuous, system_required = 0x80000000, 0x00000001
+    if not k.SetThreadExecutionState(
+            continuous | (system_required if on else 0)):
+        raise OSError("Windows не приняла запрет сна")
+
+
+def end_program(paths):
+    """Terminate every process that runs one of these files, except this one.
+    Returns (ended, failed)."""
+    wanted = {os.path.normcase(long_path(p)) for p in paths}
+    k = system_dll("kernel32")
+    k.OpenProcess.restype = C.c_void_p
+    k.OpenProcess.argtypes = [C.c_uint32, C.c_int, C.c_uint32]
+    k.TerminateProcess.argtypes = [C.c_void_p, C.c_uint32]
+    k.CloseHandle.argtypes = [C.c_void_p]
+    pids, size = (C.c_uint32 * 16384)(), C.c_uint32()
+    k.K32EnumProcesses.argtypes = [C.c_void_p, C.c_uint32,
+                                   C.POINTER(C.c_uint32)]
+    if not k.K32EnumProcesses(pids, C.sizeof(pids), C.byref(size)):
+        raise OSError("Не удалось получить список процессов")
+
+    def ours(pid):
+        path = process_path(pid)
+        return bool(path) and os.path.normcase(long_path(path)) in wanted
+
+    ended = failed = 0
+    for pid in pids[:size.value // C.sizeof(C.c_uint32)]:
+        if pid in (0, 4, os.getpid()) or not ours(pid):
+            continue
+        # terminate and query: while the handle is open the PID is not reused
+        handle = k.OpenProcess(0x0001 | 0x1000, False, pid)
+        if not handle:
+            failed += 1
+            continue
+        try:
+            if not ours(pid):
+                continue
+            if k.TerminateProcess(handle, 1):
+                ended += 1
+            else:
+                failed += 1
+        finally:
+            k.CloseHandle(handle)
+    return ended, failed
+
+
 class IPOptions(C.Structure):
     _fields_ = [("Ttl", C.c_uint8), ("Tos", C.c_uint8), ("Flags", C.c_uint8),
                 ("OptionsSize", C.c_uint8), ("OptionsData", C.c_void_p)]

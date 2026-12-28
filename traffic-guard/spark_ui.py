@@ -35,7 +35,7 @@ class Spark:
 
     def spark_step(self, elapsed):
         moment = time.time()
-        for name, (sent, received) in self.flows.items():
+        for name, (sent, received) in self.own_flows().items():
             spark.peak(self.session_peaks, name,
                        (sent + received) / elapsed, moment)
         self.draw_live(elapsed)

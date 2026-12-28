@@ -258,7 +258,8 @@ def limit_forecast(rows, rate, now=None):
     now = now or datetime.datetime.now()
     midnight = datetime.datetime.combine(
         now.date() + datetime.timedelta(days=1), datetime.time())
-    to_midnight = (midnight - now).total_seconds()
+    # Timestamps: the clocks may change before midnight.
+    to_midnight = midnight.timestamp() - now.timestamp()
     found = []
     for kind, name, title, used, limit in rows:
         # The hour slides: what leaves it cannot be foreseen.

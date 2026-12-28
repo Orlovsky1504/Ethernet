@@ -61,6 +61,7 @@ from stars_ui import Stars
 from theme import Theme
 from toolbox_ui import Toolbox
 from vista_ui import Vista
+from wave_ui import Wave
 from voyage_ui import Voyage
 from toolkit import Toolkit
 from transfer_ui import Transfers
@@ -82,7 +83,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Spark, Vista, Order, Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
+class App(Wave, Spark, Vista, Order, Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
           Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features,
           Polish, More, Dashboard, Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
@@ -152,6 +153,7 @@ class App(Spark, Vista, Order, Transfers, Shine, Craft, Pulse, Stars, Tray, Comp
         self.init_order()
         self.init_vista()
         self.init_spark()
+        self.init_wave()
         self.init_tray()
         root.report_callback_exception = self.report_error
         self.save_failed = False
@@ -620,6 +622,7 @@ class App(Spark, Vista, Order, Transfers, Shine, Craft, Pulse, Stars, Tray, Comp
             lambda: self.transfer_step(elapsed),
             self.upload_day_step,
             lambda: self.spark_step(elapsed),
+            lambda: self.wave_step(elapsed),
             self.tray_step,
             self.sort_step,  # after everything that refills a table
         ]
