@@ -3,6 +3,7 @@ import datetime
 import hashlib
 import http.client
 import http.server
+import inspect
 import io
 import json
 import os
@@ -33,6 +34,13 @@ import atlas_ui
 import compass
 import craft
 import core
+import more
+import overview
+import shine
+import shine_ui
+import tools
+import transfer
+import transfer_ui
 import layout
 import guard
 import outlook
@@ -6614,6 +6622,221 @@ class Version42WindowTests(unittest.TestCase):
             app.show_claim(0)
         self.assertEqual(app.store.data["monthly_fee"], 600)
         self.assertIn("Перерасчёт за обрывы", self.titles())
+
+
+class Version43LogicTests(unittest.TestCase):
+    MB = 1024 * 1024
+
+    def run_transfer(self, tracker, seconds, received, start=1000,
+                     least=None):
+        done = []
+        for step in range(seconds):
+            flows = {"a.exe": (0, received)} if received else {}
+            done += tracker.feed(flows, 1.0, start + step + 1,
+                                 self.MB if least is None else least)
+        return done
+
+    def test_a_transfer_is_written_down_after_it_ends(self):
+        tracker = transfer.Tracker()
+        self.assertEqual(self.run_transfer(tracker, 10, self.MB), [])
+        done = self.run_transfer(tracker, transfer.QUIET, 0, start=1010)
+        self.assertEqual(done, [[1000, 10, "a.exe", 0, 10 * self.MB,
+                                 self.MB]])
+        self.assertEqual(tracker.open, {})
+
+    def test_a_short_pause_does_not_split_a_transfer(self):
+        tracker = transfer.Tracker()
+        self.run_transfer(tracker, 5, self.MB)
+        self.run_transfer(tracker, 8, 1000, start=1005)  # a slow moment
+        self.run_transfer(tracker, 5, self.MB, start=1013)
+        (record,) = tracker.flush(1)
+        self.assertEqual(record[1], 18)
+        self.assertEqual(record[4], 10 * self.MB + 8000)
+
+    def test_small_transfers_and_a_log_switched_off(self):
+        for least in (100 * self.MB, 0):
+            tracker = transfer.Tracker()
+            self.run_transfer(tracker, 5, self.MB)
+            self.assertEqual(tracker.flush(least), [])
+
+    def test_sleep_ends_a_transfer_at_its_last_second(self):
+        tracker = transfer.Tracker()
+        self.run_transfer(tracker, 5, self.MB)
+        (record,) = tracker.feed({}, 3600.0, 9999, 1)
+        self.assertEqual(record[:2], [1000, 5])
+
+    def test_the_log_keeps_the_latest(self):
+        data = {}
+        transfer.keep(data, [[i, 1, "a", 0, 1, 1]
+                             for i in range(transfer.KEEP + 5)])
+        self.assertEqual(len(data["transfers"]), transfer.KEEP)
+        self.assertEqual(data["transfers"][0][0], 5)
+
+    def test_one_late_event_is_no_record_speed(self):
+        peaks, data = transfer.Peaks(), {}
+        for flows in ({}, {}, {"a.exe": (0, 9 * self.MB)}):
+            peaks.feed(data, flows, 1.0, 50, day="2026-05-01")
+        speed, _, name = data["peaks"]["ever"]["down"]
+        self.assertEqual((speed, name), (3 * self.MB, "a.exe"))
+        # The step after a sleep holds hours of traffic: not a speed.
+        self.assertFalse(peaks.feed(data, {"a.exe": (0, 10 ** 12)}, 900, 60))
+
+    def test_a_new_day_starts_its_own_record(self):
+        peaks, data = transfer.Peaks(), {}
+        for day, size in (("2026-05-01", 9), ("2026-05-02", 1)):
+            for _ in range(transfer.PEAK_STEPS * 2):
+                peaks.feed(data, {"a.exe": (0, size * self.MB)}, 1.0, 1,
+                           day=day)
+        self.assertEqual(data["peaks"]["day"], "2026-05-02")
+        self.assertLess(data["peaks"]["today"]["down"][0], 9 * self.MB)
+        self.assertEqual(data["peaks"]["ever"]["down"][0], 9 * self.MB)
+
+    def test_forecast_of_limits(self):
+        rate = transfer.Rate()
+        for _ in range(20):
+            rate.add({"a.exe": (0, self.MB), "b.exe": (0, self.MB)}, 1.0)
+        noon = datetime.datetime(2026, 5, 1, 12)
+        rows = [("app_day", "a.exe", "a", 0, 60 * self.MB),
+                ("day", "", "all", 0, 60 * self.MB),
+                ("month", "", "month", 0, 10 ** 15),
+                ("hour", "", "hour", 0, self.MB),
+                ("day", "", "over", 2, 1)]
+        found = transfer.limit_forecast(rows, rate, noon)
+        self.assertEqual([(r[0], r[1]) for r in found],
+                         [(30, "all"), (60, "a"), (None, "month")])
+
+    def test_rate_forgets_what_is_older_than_a_minute(self):
+        rate = transfer.Rate()
+        for size in [10 * self.MB] * 60 + [0] * 60:
+            rate.add({"a.exe": (0, size)}, 1.0)
+        self.assertEqual(rate.speed(), 0)
+
+    def test_free_channel_needs_half_a_minute_of_silence(self):
+        wait = transfer.FreeChannel()
+        for _ in range(transfer.FREE_FOR - 1):
+            self.assertFalse(wait.feed(0, 1.0))
+        self.assertFalse(wait.feed(self.MB, 1.0))
+        found = [wait.feed(0, 1.0) for _ in range(transfer.FREE_FOR)]
+        self.assertEqual(found.index(True), transfer.FREE_FOR - 1)
+
+    def test_new_settings_survive_loading_and_junk_does_not(self):
+        good = [1, 2, "a.exe", 0, 5, 5]
+        data = core.clean_state({
+            "transfers": [good, [1, 0, "a", 0, 0, 0], "x", [1, 2, 3]],
+            "transfer_mb": 0, "transfer_alert": True,
+            "peaks": {"day": "2026-05-01", "today": {"down": [1, 2, "a"]},
+                      "ever": {"up": [1, "x", "a"], "side": []}}})
+        self.assertEqual(data["transfers"], [good])
+        self.assertEqual(data["transfer_mb"], 0)
+        self.assertEqual(data["peaks"]["today"], {"down": [1, 2, "a"]})
+        self.assertEqual(data["peaks"]["ever"], {})
+        saved = tools.read_backup(tools.backup_text(data))
+        self.assertEqual(saved["transfer_mb"], 0)
+        self.assertNotIn("transfers", saved)
+
+    def test_removed_statistics_leave_the_log_and_the_records(self):
+        data = {"days": {}, "transfers": [[1, 1, "a", 0, 1, 1],
+                                          [2, 1, "b", 0, 1, 1]],
+                "peaks": {"ever": {"down": [1, 1, "a"], "up": [1, 1, "b"]}}}
+        overview.forget_program(data, "a")
+        self.assertEqual([r[2] for r in data["transfers"]], ["b"])
+        self.assertEqual(data["peaks"]["ever"], {"up": [1, 1, "b"]})
+        overview.clear_history(data)
+        self.assertNotIn("transfers", data)
+        self.assertNotIn("peaks", data)
+
+    def test_a_link_with_half_a_character_is_refused(self):
+        self.assertIsNone(shine.check_link_text("example.com/\ud800"))
+
+    def test_no_method_of_the_window_hides_another_by_accident(self):
+        # 1.42 had two "edit_note": the program note stopped working.
+        mine = [c for c in main.App.__mro__ if c is not object]
+        seen = {}
+        for cls in mine:
+            for name, value in vars(cls).items():
+                if callable(value) and not name.startswith("__"):
+                    seen.setdefault(name, []).append(value)
+        self.assertEqual(len(seen["edit_note"]), 1)
+        for name, found in seen.items():
+            required = [len(inspect.signature(f).parameters) for f in found]
+            # The one that wins must take what callers of the others pass.
+            self.assertGreaterEqual(required[0], max(required), name)
+
+
+class Version43WindowTests(unittest.TestCase):
+    setUp = Version39Tests.setUp
+    destroy = Version39Tests.destroy
+    use = Version39Tests.use
+
+    def test_the_note_of_a_program_can_be_written_again(self):
+        app = self.app
+        with mock.patch.object(more.simpledialog, "askstring",
+                               return_value="работа"):
+            app.edit_note("a.exe")
+        self.assertEqual(app.store.data["notes"], {"a.exe": "работа"})
+
+    def test_a_note_of_a_day_is_still_edited(self):
+        app = self.app
+        app.save_note(core.today(), "old")
+        app.show_notes()
+        app.notes_tree.selection_set(core.today())
+        with mock.patch.object(shine_ui.simpledialog, "askstring",
+                               return_value="new"):
+            app.edit_day_note()
+        self.assertEqual(app.store.data["day_notes"], {core.today(): "new"})
+
+    def test_a_download_appears_in_the_window_and_is_told(self):
+        app = self.app
+        app.set_transfer_size(1)
+        app.toggle_transfer_alert()
+        app.show_transfers()
+        with mock.patch.object(app, "alert") as alert:
+            for step in range(5):
+                app.flows = {"1e3": (0, 2 * transfer.MB)}
+                app.transfer_step(1.0, now=1000 + step)
+            app.flows = {}
+            for step in range(transfer.QUIET):
+                app.transfer_step(1.0, now=1010 + step)
+        self.assertEqual(alert.call_args[0][0], "Закончилась загрузка")
+        self.assertEqual(len(app.transfers_tree.get_children()), 1)
+        app.transfers_tree.selection_set("0")
+        with mock.patch.object(app, "reveal") as reveal, \
+                mock.patch.object(app, "raise_window"):
+            app.reveal_transfer()
+        reveal.assert_called_once_with("1e3")
+
+    def test_what_still_runs_is_written_down_on_exit(self):
+        app = self.app
+        app.set_transfer_size(1)
+        app.flows = {"a.exe": (0, 2 * transfer.MB)}
+        app.transfer_step(1.0, now=1000)
+        app.end_transfers()
+        self.assertEqual(len(app.store.data["transfers"]), 1)
+
+    def test_removed_statistics_do_not_come_back_from_a_running_one(self):
+        app = self.app
+        app.set_transfer_size(1)
+        app.flows = {"a.exe": (0, 2 * transfer.MB),
+                     "b.exe": (0, 2 * transfer.MB)}
+        app.transfer_step(1.0, now=1000)
+        with mock.patch.object(dashboard.messagebox, "askyesno",
+                               return_value=True):
+            app.forget_statistics("a.exe")
+            self.assertEqual(list(app.tracker.open), ["b.exe"])
+            app.clear_statistics()
+        app.end_transfers()
+        self.assertNotIn("transfers", app.store.data)
+
+    def test_every_new_function_opens(self):
+        app = self.app
+        app.store.data["total_limit"] = 100
+        with mock.patch.object(transfer_ui.messagebox, "showinfo"):
+            for title, action in app.transfer_functions():
+                action()
+                app.root.update()
+        self.assertTrue(app.channel_wait)
+        self.assertIn("✓ Сообщить, когда канал освободится",
+                      [t for t, _ in app.functions()])
 
 
 if __name__ == "__main__":

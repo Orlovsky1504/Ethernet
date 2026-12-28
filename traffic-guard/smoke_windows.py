@@ -830,4 +830,20 @@ try:
 finally:
     winnet.set_p2p_policy(before)
 check(winnet.get_p2p_policy() == before, "update sharing restored")
+root = tk.Tk()
+folder = tempfile.mkdtemp()
+app = main.App(root, data_path=os.path.join(folder, "s.json"))
+app.set_transfer_size(1)
+app.flows = {"a.exe": (0, 5 * 1024 * 1024)}
+app.transfer_step(1.0)
+app.end_transfers()
+check(len(app.store.data["transfers"]) == 1, "a transfer is written down")
+for title, action in app.transfer_functions():
+    if "канал" not in title:  # that one answers with a message box
+        action()
+        root.update()
+app.close()
+shutil.rmtree(folder, ignore_errors=True)
+check(True, "the windows of 1.43")
+
 print("all Windows checks passed, version", core.VERSION)

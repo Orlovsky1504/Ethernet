@@ -188,6 +188,12 @@ def forget_program(data, name):
     data.get("category_warned", {}).pop(core.HINTS.get(name), None)
     for key in ("milestone_done", "week_warned", "goal_told"):
         data.pop(key, None)
+    if "transfers" in data:
+        data["transfers"] = [r for r in data["transfers"] if r[2] != name]
+    for found in (data.get("peaks", {}).get(span, {})
+                  for span in ("today", "ever")):
+        for kind in [k for k, r in found.items() if r[2] == name]:
+            del found[kind]
 
 
 def clear_history(data):
@@ -197,6 +203,6 @@ def clear_history(data):
                 "unusual_done", "game_sessions", "net_usage",
                 "metered_warned", "metered_month_warned", "carry", "mark",
                 "week_warned", "app_period_warned",
-                "category_warned", "goal_told"):
+                "category_warned", "goal_told", "transfers", "peaks"):
         data.pop(key, None)
     data["alerted"] = {}
