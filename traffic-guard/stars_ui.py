@@ -186,7 +186,8 @@ class Stars:
 
     # ----- favourite functions ------------------------------------------------
     def favorites(self):
-        return self.store.data.get("favorites", [])
+        # Saved by 1.41 and earlier together with the value of that moment.
+        return [stars.key_of(t) for t in self.store.data.get("favorites", [])]
 
     def toggle_favorite(self, title):
         """True if added, False if removed, None if there is no room."""

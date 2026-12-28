@@ -37,6 +37,7 @@ import layout
 import guard
 import outlook
 import pulse
+import shine
 import helpers
 import home
 import qr
@@ -6347,6 +6348,272 @@ class Version141Window(Version14Tests):
                 if title.startswith("Открыть в Windows"):
                     action()
         self.assertEqual((page.call_count, tool.call_count), (4, 2))
+
+
+class Version42LogicTests(unittest.TestCase):
+    MB = 1024 * 1024
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.store = core.Store(os.path.join(folder.name, "s.json"))
+
+    def test_hour_limit_warns_once_and_again_after_falling(self):
+        watch_ = shine.HourWatch()
+        self.assertFalse(watch_.feed(99, 100))
+        self.assertTrue(watch_.feed(100, 100))
+        self.assertFalse(watch_.feed(150, 100))
+        self.assertFalse(watch_.feed(90, 100))   # not well below yet
+        self.assertFalse(watch_.feed(100, 100))
+        self.assertFalse(watch_.feed(50, 100))
+        self.assertTrue(watch_.feed(101, 100))
+        self.assertFalse(watch_.feed(10 ** 9, 0))
+
+    def test_speed_has_to_stay_for_a_minute(self):
+        watch_ = shine.SpeedWatch()
+        fast = 2_000_000  # bytes a second: 16 Mbit/s
+        for _ in range(59):
+            self.assertIsNone(watch_.feed(fast, 1, 10))
+        self.assertAlmostEqual(watch_.feed(fast, 1, 10), 16)
+        for _ in range(300):  # quiet after a warning
+            self.assertIsNone(watch_.feed(fast, 1, 10))
+
+    def test_speed_starts_over_after_a_dip_or_sleep(self):
+        watch_ = shine.SpeedWatch()
+        for _ in range(59):
+            watch_.feed(2_000_000, 1, 10)
+        watch_.feed(0, 1, 10)
+        self.assertIsNone(watch_.feed(2_000_000, 1, 10))
+        for _ in range(58):
+            watch_.feed(2_000_000, 1, 10)
+        self.assertIsNone(watch_.feed(10 ** 10, 3600, 10))
+        self.assertEqual(watch_.held, 0)
+
+    def test_quiet_hours_may_go_over_midnight(self):
+        row = [10] * 24
+        row[23] = row[0] = row[1] = 0
+        row[12] = 1000
+        self.store.data["hours"] = {f"2026-01-0{i}": row for i in (1, 2, 3)}
+        count, averages = shine.hour_averages(self.store, "2026-01-04")
+        calm, busy = shine.windows(averages)
+        self.assertEqual((count, calm[0]), (3, 23))
+        self.assertIn(12, [(busy[0] + i) % 24 for i in range(3)])
+        self.assertIn("23:00–02:00",
+                      "\n".join(shine.quiet_lines(self.store, "2026-01-04")))
+        self.assertIn("Нужно хотя бы",
+                      shine.quiet_lines(self.store, "2026-01-02")[0])
+
+    def test_dates_as_typed(self):
+        parse = lambda text: shine.parse_day(text, "2026-03-10")
+        self.assertEqual(parse(""), "2026-03-10")
+        self.assertEqual(parse("Вчера"), "2026-03-09")
+        self.assertEqual(parse("5.03"), "2026-03-05")
+        self.assertEqual(parse("25.12"), "2025-12-25")
+        self.assertEqual(parse("29.02"), "2024-02-29")
+        self.assertEqual(parse("01.02.26"), "2026-02-01")
+        for bad in ("11.03.2026", "31.04", "abc", "1", "1.1.1.1",
+                    "1.1." + "9" * 30):
+            self.assertIsNone(parse(bad), bad)
+
+    def test_notes_are_kept_and_removed(self):
+        shine.set_note(self.store.data, "2026-01-01", "  игра \n скачана ")
+        self.assertEqual(shine.note_rows(self.store),
+                         [("2026-01-01", None, "игра скачана")])
+        shine.set_note(self.store.data, "2026-01-01", "")
+        self.assertNotIn("day_notes", self.store.data)
+
+    def test_claim_counts_only_the_month(self):
+        def at(*parts):
+            return int(datetime.datetime(*parts).timestamp())
+
+        outages = [[at(2026, 3, 31, 23, 0), at(2026, 4, 1, 1, 0)],
+                   [at(2026, 4, 10, 12, 0), at(2026, 4, 10, 13, 0)],
+                   [at(2026, 5, 2, 0, 0), at(2026, 5, 2, 1, 0)]]
+        data = {"outages": outages, "provider": {"name": "Связь"}}
+        text = "\n".join(shine.claim_lines(data, 720, 0, "2026-04-20"))
+        self.assertIn("Связь", text)
+        self.assertIn("2 ч 0 мин", text)
+        self.assertIn("2,00 ₽", text)  # 2 of 720 hours of April
+        self.assertIsNone(shine.claim_lines(data, 720, 0, "2026-06-01"))
+        self.assertIn("1 ч 0 мин", "\n".join(
+            shine.claim_lines(data, 0, 1, "2026-04-20")))
+
+    def test_links(self):
+        self.assertEqual(shine.check_link_text("example.com/a.zip"),
+                         "https://example.com/a.zip")
+        self.assertEqual(shine.check_link_text("http://пример.рф/файл"),
+                         "http://xn--e1afmkfd.xn--p1ai/%D1%84%D0%B0%D0%B9%D0%BB")
+        for bad in ("", "a b", "file:///etc/passwd", "ftp://x.ru/a",
+                    "http://", "http://x:port/", "http://[::1"):
+            self.assertIsNone(shine.check_link_text(bad), bad)
+
+    def test_size_from_a_server(self):
+        class Reply:
+            def __init__(self, status, headers):
+                self.status, self.headers = status, headers
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+        def opener(*replies):
+            found = iter(replies)
+            return lambda request, timeout: next(found)
+
+        self.assertEqual(shine.link_size("http://x", opener(
+            Reply(200, {"Content-Length": "500"}))), (500, False))
+        self.assertEqual(shine.link_size("http://x", opener(
+            Reply(200, {}),
+            Reply(206, {"Content-Range": "bytes 0-0/900"}))), (900, False))
+        with self.assertRaises(ValueError):
+            shine.link_size("http://x", opener(Reply(200, {}), Reply(200, {})))
+
+    def test_a_redirect_does_not_download_the_file(self):
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_HEAD(self):
+                seen.append(self.command)
+                if self.path == "/r":
+                    self.send_response(302)
+                    self.send_header("Location", "/file")
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Length", "5000")
+                self.end_headers()
+
+            def do_GET(self):
+                seen.append(self.command)
+                self.send_error(500)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        with mock.patch.dict(os.environ, {"no_proxy": "*"}):
+            found = shine.link_size(
+                f"http://127.0.0.1:{server.server_port}/r")
+        self.assertEqual((found, seen), ((5000, False), ["HEAD", "HEAD"]))
+
+    def test_new_settings_survive_the_file(self):
+        good = {"hour_limit_mb": 500, "speed_alert_mbit": 20,
+                "day_notes": {"2026-01-01": "x"}, "monthly_fee": 600.5}
+        cleaned = core.clean_state(good)
+        self.assertEqual({k: cleaned[k] for k in good}, good)
+        saved = tools.read_backup(tools.backup_text(good))
+        self.assertEqual({k: saved[k] for k in good}, good)
+        bad = core.clean_state({"hour_limit_mb": -1, "speed_alert_mbit": "x",
+                                "day_notes": {"x": "y"}, "monthly_fee": True})
+        self.assertNotIn("hour_limit_mb", bad)
+        self.assertNotIn("speed_alert_mbit", bad)
+        self.assertEqual(bad["day_notes"], {})
+        self.assertNotIn("monthly_fee", bad)
+
+    def test_favorite_outlives_the_value_in_its_title(self):
+        self.assertEqual(stars.key_of("Порог большой загрузки: 1 ГБ…"),
+                         stars.key_of("Порог большой загрузки: 2 ГБ…"))
+        self.assertEqual(
+            stars.key_of("✓ Снова показывать уведомления (тихо до 10:00)"),
+            "Снова показывать уведомления")
+
+    def test_removed_statistics_may_be_warned_about_again(self):
+        self.store.data.update(goal_told=["2026-01-05", 100],
+                               week_warned=["2026-01-05", 100])
+        overview.forget_program(self.store.data, "a.exe")
+        self.assertNotIn("goal_told", self.store.data)
+        self.assertNotIn("week_warned", self.store.data)
+
+
+@unittest.skipUnless(os.name == "nt" or os.environ.get("DISPLAY"), "no display")
+class Version42WindowTests(unittest.TestCase):
+    setUp = Version39Tests.setUp
+    destroy = Version39Tests.destroy
+    use = Version39Tests.use
+
+    def titles(self):
+        return [w.title().split(" — ")[0]
+                for w in self.app.root.winfo_children()
+                if isinstance(w, tk.Toplevel)]
+
+    def test_both_provider_windows_open_together(self):
+        app = self.app
+        for first, second in ((app.show_provider_report, app.show_provider),
+                              (app.show_provider, app.show_provider_report)):
+            first()
+            second()
+            self.assertIn("Мой провайдер", self.titles())
+            self.assertIn("Отчёт для провайдера", self.titles())
+            for window in list(app.root.winfo_children()):
+                if isinstance(window, tk.Toplevel):
+                    window.destroy()
+
+    def test_long_text_in_a_card_does_not_widen_it(self):
+        # It did, and at some sizes the window then froze for good: the new
+        # width moved the columns, which wrapped the text again, endlessly.
+        app = self.app
+        card = app.cards["month"]
+        app.root.update()
+        before = card.winfo_reqwidth()
+        card.hint.config(text="очень длинная подсказка " * 5, wraplength=0)
+        app.root.update_idletasks()
+        self.assertEqual(card.winfo_reqwidth(), before)
+
+    def test_what_is_on_can_be_switched_off(self):
+        app = self.app
+        app.set_speed_alert(20)
+        app.show_active()
+        titles = [title for title, _ in app.active_found]
+        title = "Предупреждать о долгой высокой скорости…"
+        self.assertIn(title, titles)
+        app.active_tree.selection_set(str(titles.index(title)))
+        with mock.patch("shine_ui.simpledialog.askinteger", return_value=0):
+            app.switch_active()
+        self.assertNotIn("speed_alert_mbit", app.store.data)
+        self.assertNotIn(title, [t for t, _ in app.active_found])
+
+    def test_hour_limit_alerts_and_is_among_the_limits(self):
+        app = self.app
+        app.alert = mock.Mock()
+        app.set_hour_limit(10)
+        app.flows = {"a.exe": (0, 11 * 1024 * 1024)}
+        app.pulse_step()
+        app.shine_step(1)
+        app.shine_step(1)
+        app.alert.assert_called_once()
+        self.assertIn("a.exe", app.alert.call_args[0][1])
+        self.assertIn("hour", [row[0] for row in app.limit_rows()])
+        app.show_limits()
+        app.set_hour_limit(0)
+        self.assertNotIn("hour", [row[0] for row in app.limit_rows()])
+
+    def test_notes_window(self):
+        app = self.app
+        app.show_notes()
+        with mock.patch("shine_ui.simpledialog.askstring",
+                        side_effect=["", "гости"]):
+            app.ask_note()
+        self.assertEqual(app.notes_tree.get_children(), (core.today(),))
+        app.copy_notes()
+        self.assertIn("гости", app.root.clipboard_get())
+        app.notes_tree.selection_set(core.today())
+        with mock.patch("shine_ui.messagebox.askyesno", return_value=True):
+            app.delete_note()
+        self.assertEqual(app.notes_tree.get_children(), ())
+
+    def test_claim_asks_for_the_fee(self):
+        app = self.app
+        now = int(time.time())
+        app.store.add_outage(now - 120, now)
+        with mock.patch("shine_ui.simpledialog.askstring",
+                        return_value="600"):
+            app.show_claim(0)
+        self.assertEqual(app.store.data["monthly_fee"], 600)
+        self.assertIn("Перерасчёт за обрывы", self.titles())
 
 
 if __name__ == "__main__":

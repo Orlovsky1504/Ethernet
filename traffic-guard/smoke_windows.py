@@ -748,10 +748,34 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         app.show_compare()
         root.update()
         check(app.habits_window.winfo_exists()
-              and app.provider_window.winfo_exists(), "the windows of 1.41")
+              and app.isp_window.winfo_exists(), "the windows of 1.41")
         check(os.path.exists(winnet.system_exe("resmon.exe"))
               and os.path.exists(winnet.system_exe("taskmgr.exe")),
               "the tools of Windows offered by 1.41")
+        app.set_hour_limit(1)
+        app.set_speed_alert(20)
+        app.show_active()
+        app.save_note(core.today(), "smoke")
+        app.show_notes()
+        app.show_quiet_hours_report()
+        app.show_provider_report()
+        app.show_provider()
+        root.update()
+        check(app.active_found and app.notes_tree.exists(core.today()),
+              "the windows of 1.42")
+        check(app.isp_window.winfo_exists()
+              and app.provider_window.winfo_exists(),
+              "the report and the details of the provider side by side")
+        app.set_hour_limit(0)
+        app.set_speed_alert(0)
+        # A long line under a figure froze the window at sizes like this.
+        app.cards["month"].hint.config(
+            text="12141% из 1000.0 МБ\nпрогноз 129.2 ГБ\nлимит исчерпан")
+        app.show_page("traffic")
+        for width in range(1040, 1200, 10):
+            root.geometry(f"{width}x700")
+            root.update()
+        check(True, "no endless layout of the cards")
     finally:
         app.unblock("onedrive.exe")
         app.stop_tick()
