@@ -230,8 +230,8 @@ class Home:
         self.all_done = None
         self.alert("Всё скачано", f"Загрузки затихли. Получено за время "
                    f"ожидания: {core.human(watched.total)}.")
-        if action and (self.power is None or action == "off"):
-            self.power = [action, None]  # with a minute to cancel
+        if action:
+            self.request_power(action)  # with a minute to cancel
 
     def downloads_held(self):
         """A download is paused for a while and will go on afterwards.

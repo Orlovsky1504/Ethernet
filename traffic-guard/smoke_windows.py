@@ -741,6 +741,17 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         app.show_pulse()
         root.update()
         check(app.pulse_table.exists("onedrive.exe"), "the last hour of 1.40")
+        app.show_habits()
+        app.show_provider()
+        for name in ("onedrive.exe", "tg smoke second.exe"):
+            app.store.add(name, 1024, 1024)
+        app.show_compare()
+        root.update()
+        check(app.habits_window.winfo_exists()
+              and app.provider_window.winfo_exists(), "the windows of 1.41")
+        check(os.path.exists(winnet.system_exe("resmon.exe"))
+              and os.path.exists(winnet.system_exe("taskmgr.exe")),
+              "the tools of Windows offered by 1.41")
     finally:
         app.unblock("onedrive.exe")
         app.stop_tick()

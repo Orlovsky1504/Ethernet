@@ -22,6 +22,7 @@ BACKUP_KEYS = ("limits", "total_limit", "month_limit", "auto_rules",
                "weak_signal_alert", "open_network_alert", "mini_alpha",
                "mini_on_minimize", "silent_alerts",
                "title_speed", "week_limit", "warn_percent", "favorites", "category_limits",
+               "download_mb", "goal", "provider",
                "app_period_limits", "period_report",
                "tray_off", "close_to_tray", "minimize_to_tray", "global_keys",
                "auto_day_limit")

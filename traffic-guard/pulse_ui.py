@@ -110,12 +110,13 @@ class Pulse:
         rows = self.recent.rows(self.pulse_minutes, now)
         table = self.pulse_table
         wanted = [name for name, _, _ in rows]
+        seconds = self.recent.seconds(self.pulse_minutes, now)
         table.delete(*[i for i in table.get_children() if i not in wanted])
         for place, (name, sent, received) in enumerate(rows):
             total = sent + received
             values = (name, core.human(received), core.human(sent),
                       core.human(total),
-                      self.rate(total / (self.pulse_minutes * 60)))
+                      self.rate(total / seconds))
             if table.exists(name):
                 table.item(name, values=values)
                 table.move(name, "", place)

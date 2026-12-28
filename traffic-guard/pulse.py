@@ -17,10 +17,13 @@ class Recent:
 
     def __init__(self):
         self.minutes = collections.deque()  # (minute number, {name: [s, r]})
+        self.since = None  # when the watching began
 
     def add(self, flows, now):
         """flows: {name: (sent, received)}; now: seconds of any clock that
         does not jump."""
+        if self.since is None:
+            self.since = now - 1  # the first count covers a second
         minute = int(now // 60)
         while self.minutes and not 0 <= minute - self.minutes[0][0] < KEPT:
             self.minutes.popleft()
@@ -34,6 +37,22 @@ class Recent:
                 item = found.setdefault(name, [0, 0])
                 item[0] += sent
                 item[1] += received
+
+    def seconds(self, count, now):
+        """How much of the last minutes was really watched: shortly after the
+        start an average over the whole period would be far too small."""
+        watched = count * 60 if self.since is None else now - self.since
+        return max(min(watched, count * 60), 1)
+
+    def forget(self, name=None):
+        """Drop one program, or everything: its statistics were removed."""
+        for _, apps in self.minutes:
+            if name is None:
+                apps.clear()
+            else:
+                apps.pop(name, None)
+        while self.minutes and not any(apps for _, apps in self.minutes):
+            self.minutes.popleft()
 
     def _last(self, count, now):
         newest = int(now // 60)

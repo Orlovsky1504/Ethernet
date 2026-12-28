@@ -528,8 +528,8 @@ class Game:
         if self.sleep_timer and time.monotonic() >= self.sleep_timer[0]:
             action = self.sleep_timer[1]
             self.sleep_timer = None
-            self.power_reason = ("Сработал таймер", "по таймеру")
-            self.power = [action, None]  # with a minute to cancel
+            # with a minute to cancel
+            self.request_power(action, ("Сработал таймер", "по таймеру"))
 
     def night_launchers(self):
         """Game launchers download at night only; asked again, they return."""
