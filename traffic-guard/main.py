@@ -59,6 +59,7 @@ from smart_ui import Smart
 from stars_ui import Stars
 from theme import Theme
 from toolbox_ui import Toolbox
+from vista_ui import Vista
 from voyage_ui import Voyage
 from toolkit import Toolkit
 from transfer_ui import Transfers
@@ -80,7 +81,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Order, Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
+class App(Vista, Order, Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
           Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features,
           Polish, More, Dashboard, Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
@@ -148,6 +149,7 @@ class App(Order, Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, A
         self.init_shine()
         self.init_transfers()
         self.init_order()
+        self.init_vista()
         self.init_tray()
         root.report_callback_exception = self.report_error
         self.save_failed = False
@@ -440,7 +442,10 @@ class App(Order, Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, A
             for text, command in (("Расход за даты…", self.ask_period),
                                   ("Сравнить дни…", self.ask_compare),
                                   ("Серия…", self.show_streak),
-                                  ("Где сэкономить…", self.show_savings))]
+                                  ("Где сэкономить…", self.show_savings),
+                                  ("Доли программ…", self.show_shares),
+                                  ("Дни по расходу…", self.show_heavy_days),
+                                  ("По годам…", self.show_years))]
         layout.fit_row(top, [title], dates, px(8))
         ttk.Label(frame, style="Muted.TLabel", text=(
             f"Хранятся последние {core.KEEP_DAYS} дня на этом компьютере.")
@@ -545,6 +550,7 @@ class App(Order, Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, A
         """
         current, down, up = {}, 0, 0
         self.flows = {}
+        self.own_traffic = None  # (name, sent, received) of this process
         moment = datetime.datetime.now()  # one clock for the day and the hour
         day, hour = moment.date().isoformat(), moment.hour
         for pid, (sent, received) in self.monitor.drain().items():
@@ -553,6 +559,8 @@ class App(Order, Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, A
             current[name] = current.get(name, 0) + sent + received
             flow = self.flows.get(name, (0, 0))
             self.flows[name] = (flow[0] + sent, flow[1] + received)
+            if pid == os.getpid():
+                self.own_traffic = (name, sent, received)
             down += received
             up += sent
         return current, down, up
@@ -732,7 +740,8 @@ class App(Order, Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, A
                          else "Ждёт повторной блокировки"), "warn"
         elif self.store.limit_reached(name):
             note, tag = "Лимит превышен", "warn"
-        elif (not note and today_sent > 50 * 1024 * 1024
+        elif (not note and name != core.UNKNOWN  # nothing there to check
+              and today_sent > 50 * 1024 * 1024
               and today_sent > 2 * today_received):
             note, tag = "Много отдаёт — проверьте, нужно ли", "warn"
         window = self.store.data.get("schedules", {}).get(name)

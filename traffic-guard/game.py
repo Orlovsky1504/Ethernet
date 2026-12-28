@@ -362,7 +362,8 @@ def export_csv(data, path):
     def safe(text):  # a name must not become a formula of a spreadsheet
         return "'" + text if text[:1] in ("=", "+", "-", "@") else text
 
-    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+    with open(path, "w", encoding="utf-8-sig", errors="replace",
+              newline="") as f:
         out = csv.writer(f, delimiter=";")
         out.writerow(["start", "minutes", "game", "ping_ms", "jitter_ms",
                       "loss_percent", "spikes", "game_bytes", "other_bytes"])

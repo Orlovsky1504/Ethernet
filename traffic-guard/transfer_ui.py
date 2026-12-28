@@ -23,6 +23,7 @@ class Transfers:
     channel_wait = tracker = None
     transfers_query = None
     transfer_shown = ()  # the records behind the rows of the table
+    own_traffic = None
 
     def init_transfers(self):
         self.transfers_window = None
@@ -33,9 +34,18 @@ class Transfers:
 
     # ----- every second -------------------------------------------------------
     def own_flows(self):
-        """Without our own speed test: it is no download of the user."""
-        own = os.path.basename(sys.executable).lower()
-        return {n: f for n, f in self.flows.items() if n != own}
+        """Without our own speed test: it is no download of the user.
+
+        Only the traffic of this process is left out: run from the sources,
+        other Python programs share the name of its file."""
+        flows = dict(self.flows)
+        if self.own_traffic:
+            name, sent, received = self.own_traffic
+            all_sent, all_received = flows.pop(name, (0, 0))
+            rest = (max(all_sent - sent, 0), max(all_received - received, 0))
+            if any(rest):
+                flows[name] = rest
+        return flows
 
     def transfer_step(self, elapsed, now=None):
         data = self.store.data
@@ -184,10 +194,16 @@ class Transfers:
         self.raise_window(self.root)
 
     def copy_transfers(self):
+        found = self.found_transfers()
+        window = self.transfers_window
+        if window and window.winfo_exists():  # in the order of the table
+            records = {str(i): (i, r) for i, r in found}
+            found = [records[i] for i in self.transfers_tree.get_children()
+                     if i in records]
         self.copy_text("\n".join(
             [TITLE] + [f"{when}  {name}: {way} {size} за {lasted}, {speed}"
                        for name, when, way, size, lasted, speed, _
-                       in self.transfer_rows()]))
+                       in (self.transfer_values(r) for _, r in found)]))
 
     def export_transfers(self):
         path = filedialog.asksaveasfilename(

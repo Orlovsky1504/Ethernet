@@ -7,6 +7,7 @@ import inspect
 import io
 import json
 import os
+import re
 import queue
 import socket
 import struct
@@ -79,6 +80,7 @@ import tray
 import update
 import watch
 import winnet
+import vista
 import voyage
 import wlan
 
@@ -7001,6 +7003,153 @@ class Version144WindowTests(unittest.TestCase):
         app.store.add("chrome.exe", 1, 1)
         app.search.set("сркщ")
         self.assertEqual(app.tree.get_children(), ("chrome.exe",))
+
+
+class Version145Tests(unittest.TestCase):
+    def store(self, days=None):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store = core.Store(os.path.join(folder.name, "s.json"))
+        for date, apps in (days or {}).items():
+            for name, size in apps.items():
+                store.add(name, 0, size, day=date)
+        return store
+
+    def test_shares_group_the_small_programs(self):
+        store = self.store({"2026-03-10": {f"{i}.exe": i for i in range(1, 10)},
+                            "2026-03-03": {"old.exe": 1000}})
+        rows = vista.shares(store, 7, day="2026-03-10")
+        self.assertEqual(rows[0][:2], ("9.exe", 9))
+        self.assertEqual(rows[-1][:2], (vista.OTHERS, 1 + 2 + 3))
+        self.assertAlmostEqual(sum(r[2] for r in rows), 100)
+        self.assertEqual(vista.shares(store, 1, day="2026-03-11"), [])
+        # One program left over keeps its name.
+        store = self.store({"2026-03-10": {f"{i}.exe": i for i in range(1, 8)}})
+        self.assertNotIn(vista.OTHERS, [
+            r[0] for r in vista.shares(store, 1, day="2026-03-10")])
+
+    def test_days_are_found_by_their_traffic(self):
+        data = self.store({"2026-03-01": {"a.exe": 5, "b.exe": 20},
+                           "2026-03-02": {"a.exe": 30},
+                           "2026-03-03": {"b.exe": 1}}).data
+        found = vista.heavy_days(data, 25)
+        self.assertEqual([(r["date"], r["top"]) for r in found],
+                         [("2026-03-02", "a.exe"), ("2026-03-01", "b.exe")])
+        self.assertEqual([r["date"] for r in vista.heavy_days(data, 0, "b.exe")],
+                         ["2026-03-03", "2026-03-01"])
+        self.assertEqual(vista.heavy_days(data, 10, "a.exe")[0]["received"], 30)
+        self.assertEqual(vista.heavy_days(data, 0, "none.exe"), [])
+
+    def test_years(self):
+        store = self.store({"2025-12-31": {"a.exe": 10},
+                            "2026-01-01": {"a.exe": 20},
+                            "2026-02-01": {"a.exe": 40}})
+        rows = vista.year_rows(store.data)
+        self.assertEqual([(r["year"], r["months"], r["received"])
+                          for r in rows], [("2026", 2, 60), ("2025", 1, 10)])
+        self.assertEqual(vista.years_csv(rows).splitlines()[1], "2026;2;0;60")
+
+
+class Version145WindowTests(unittest.TestCase):
+    def setUp(self):
+        Version144WindowTests.setUp(self)
+        self.app.copy_text = mock.Mock()
+
+    def test_own_traffic_is_left_out_but_not_its_namesakes(self):
+        app = self.app
+        name = "pythonw.exe"
+        app.monitor.drain = mock.Mock(return_value={os.getpid(): (1, 100),
+                                                    os.getpid() + 1: (2, 200)})
+        app.name_of = lambda pid: name
+        app.collect()
+        self.assertEqual(app.own_flows(), {name: (2, 200)})
+        app.monitor.drain.return_value = {os.getpid(): (1, 100)}
+        app.collect()
+        self.assertEqual(app.own_flows(), {})
+        # The statistics still count everything.
+        self.assertEqual(app.store.usage()[name], [4, 400])
+
+    def test_unknown_traffic_asks_for_no_check(self):
+        app = self.app
+        app.store.add(core.UNKNOWN, 200 * order.MB, 1)
+        app.store.add("a.exe", 200 * order.MB, 1)
+        self.assertEqual(app.row(core.UNKNOWN)[2], "")
+        self.assertEqual(app.row("a.exe")[2], "warn")
+
+    def test_row_of_the_table_is_copied(self):
+        app = self.app
+        app.store.add("a.exe", 1, 2)
+        app.refresh()
+        app.copy_row()
+        app.copy_text.assert_not_called()
+        app.tree.selection_set("a.exe")
+        app.copy_row()
+        line = app.copy_text.call_args[0][0]
+        self.assertTrue(line.startswith("a.exe\t"))
+        self.assertNotIn("\n", line)
+
+    def test_copies_follow_the_sorted_table(self):
+        app = self.app
+        app.store.data["transfers"] = [[1000, 5, "bb", 0, 10, 1],
+                                       [2000, 5, "aa", 0, 30, 1],
+                                       [3000, 5, "cc", 0, 20, 1]]
+        app.show_transfers()
+        app.sort_table(app.transfers_tree, "size")
+        app.copy_transfers()
+        lines = app.copy_text.call_args[0][0].splitlines()[1:]
+        self.assertEqual([re.search(r"  ([a-z]{2}):", t)[1] for t in lines],
+                         ["aa", "cc", "bb"])
+        app.store.add("a.exe", 5, 0, day="2026-03-02")
+        app.store.add("a.exe", 9, 0, day="2026-03-09")
+        app.show_weeks()
+        app.sort_table(app.weeks_tree, "total")
+        app.sort_table(app.weeks_tree, "total")
+        app.copy_weeks()
+        lines = app.copy_text.call_args[0][0].splitlines()[1:]
+        self.assertTrue(lines[0].startswith("02.03"))
+
+    def test_new_windows(self):
+        app = self.app
+        titles = [t for t, _ in app.functions()]
+        for title, _ in app.vista_functions():
+            self.assertIn(title, titles)
+        for show in (app.show_shares, app.show_heavy_days, app.show_years):
+            show()  # empty at first
+        app.store.add("a.exe", 0, 3 * 1024 * order.MB)
+        app.show_shares()
+        for count in (1, 7, 30):
+            app.draw_shares(count)
+        self.assertIn("a.exe", app.share_lines()[1])
+        app.show_heavy_days()
+        self.assertEqual(app.days_tree.get_children(), (core.today(),))
+        app.days_least.set("5 ГБ")
+        self.assertEqual(app.days_tree.get_children(), ())
+        app.days_least.set("oops")
+        self.assertIn("Не понял", app.days_hint.cget("text"))
+        app.days_least.set("1")
+        app.days_tree.selection_set(core.today())
+        app.text_window = mock.Mock()
+        app.open_heavy_day()
+        app.text_window.assert_called_once()
+        app.copy_heavy_days()
+        self.assertIn("a.exe", app.copy_text.call_args[0][0])
+        app.show_years()
+        self.assertEqual(app.years_tree.get_children(), (core.today()[:4],))
+
+    def test_pause_of_everything_for_an_own_time(self):
+        app = self.app
+        app.pause_all = mock.Mock()
+        for text, expected in (("2 ч", 120), ("45", 45), (None, None),
+                               ("abc", None)):
+            app.pause_all.reset_mock()
+            with mock.patch.object(main.simpledialog, "askstring",
+                                   return_value=text), \
+                    mock.patch.object(main.messagebox, "showerror"):
+                app.ask_pause_all()
+            if expected:
+                app.pause_all.assert_called_once_with(expected)
+            else:
+                app.pause_all.assert_not_called()
 
 
 if __name__ == "__main__":
