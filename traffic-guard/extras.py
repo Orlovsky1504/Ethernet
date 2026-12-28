@@ -436,7 +436,8 @@ class Extras:
                     "tray_off", "close_to_tray", "minimize_to_tray",
                     "global_keys", "auto_day_limit", "download_mb", "goal",
                     "provider", "hour_limit_mb", "speed_alert_mbit",
-                    "day_notes", "monthly_fee"):
+                    "day_notes", "monthly_fee",
+                    "transfer_mb", "transfer_alert"):
             if key in settings:  # an older file says nothing about them
                 data[key] = settings[key]
         if "week_limit" in settings:

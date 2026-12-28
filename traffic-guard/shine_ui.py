@@ -195,14 +195,14 @@ class Shine:
             "Почему в этот день ушло столько: ставили игру, приезжали гости, "
             "не работал интернет. Заметки остаются и после очистки истории."))
         self.craft_bar(box, ("Добавить…", self.ask_note),
-                       ("Изменить…", self.edit_note),
+                       ("Изменить…", self.edit_day_note),
                        ("Удалить", self.delete_note),
                        ("Копировать", self.copy_notes))
         self.notes_tree = self.craft_table(box, (
             ("note", "Заметка", 340), ("day", "День", 110),
             ("size", "Трафик", 110)))
-        self.notes_tree.bind("<Double-1>", lambda _: self.edit_note())
-        self.notes_tree.bind("<Return>", lambda _: self.edit_note())
+        self.notes_tree.bind("<Double-1>", lambda _: self.edit_day_note())
+        self.notes_tree.bind("<Return>", lambda _: self.edit_day_note())
         self.fill_notes()
 
     def note_values(self):
@@ -252,7 +252,7 @@ class Shine:
             return None
         return chosen[0]
 
-    def edit_note(self):
+    def edit_day_note(self):
         date = self.chosen_note()
         if date:
             self.ask_note(date)

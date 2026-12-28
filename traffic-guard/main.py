@@ -59,6 +59,7 @@ from theme import Theme
 from toolbox_ui import Toolbox
 from voyage_ui import Voyage
 from toolkit import Toolkit
+from transfer_ui import Transfers
 from tray_ui import Tray
 from widgets import (Card, DaysChart, HoursChart, MiniWindow, Notice,
                      SpeedChart, TopChart)
@@ -77,7 +78,7 @@ def duration(seconds):
     return f"{minutes} мин {seconds % 60} с" if minutes else f"{seconds} с"
 
 
-class App(Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
+class App(Transfers, Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, Mobile, Places,
           Guard, Game, Voyage, Toolbox, AutoLimit, Priority, Extras, Features,
           Polish, More, Dashboard, Plus, Comfort, Handy, Toolkit, Insights, Daily, Assist, Smart,
           Bonus, Kit, Outlook, Radar, Advice, Home, Care, Helpers):
@@ -143,6 +144,7 @@ class App(Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, M
         self.init_pulse()
         self.init_craft()
         self.init_shine()
+        self.init_transfers()
         self.init_tray()
         root.report_callback_exception = self.report_error
         self.save_failed = False
@@ -602,6 +604,7 @@ class App(Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, M
             self.pulse_step,
             self.craft_step,
             lambda: self.shine_step(elapsed),
+            lambda: self.transfer_step(elapsed),
             self.tray_step,
         ]
         for step in steps:
@@ -2082,6 +2085,7 @@ class App(Shine, Craft, Pulse, Stars, Tray, Compass, Beacon, Atlas, Finishing, M
             try:
                 self.stop_watch()
                 self.collect()  # the traffic since the last tick
+                self.end_transfers()
                 self.save()
             finally:
                 self.root.destroy()

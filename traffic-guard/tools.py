@@ -24,6 +24,7 @@ BACKUP_KEYS = ("limits", "total_limit", "month_limit", "auto_rules",
                "title_speed", "week_limit", "warn_percent", "favorites", "category_limits",
                "download_mb", "goal", "provider", "hour_limit_mb",
                "speed_alert_mbit", "day_notes", "monthly_fee",
+               "transfer_mb", "transfer_alert",
                "app_period_limits", "period_report",
                "tray_off", "close_to_tray", "minimize_to_tray", "global_keys",
                "auto_day_limit")

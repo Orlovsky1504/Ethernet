@@ -8,7 +8,7 @@ import os
 import shutil
 import time
 
-VERSION = "1.42.0"
+VERSION = "1.43.0"
 MAX_MTU = 1500  # the largest value find_mtu() can measure
 UNKNOWN = "неизвестные (завершённые)"  # traffic of no known program
 NAMELESS = "(без имени)"  # a program saved under an empty name
@@ -337,6 +337,28 @@ def _clean_games(loaded, data, section):
                        if _count(t)}}
 
 
+def _transfer(record):
+    """[start, seconds, program, sent, received, fastest bytes a second]."""
+    return (isinstance(record, list) and len(record) == 6
+            and _count(record[0], 2 ** 33) and _count(record[1], 2 ** 33)
+            and record[1] > 0 and isinstance(record[2], str) and bool(record[2])
+            and all(map(_count, record[3:])))
+
+
+def _peaks(value):
+    def best(found):
+        if not isinstance(found, dict):
+            return {}
+        return {k: r for k, r in found.items() if k in ("down", "up")
+                and isinstance(r, list) and len(r) == 3 and _count(r[0])
+                and _count(r[1], 2 ** 33) and isinstance(r[2], str)}
+
+    clean = {"ever": best(value.get("ever"))}
+    if _is_date(value.get("day")):
+        clean["day"], clean["today"] = value["day"], best(value.get("today"))
+    return clean
+
+
 def clean_state(loaded):
     """Keep every usable value of a state file and drop the rest."""
     def section(key, keep):
@@ -588,6 +610,15 @@ def clean_state(loaded):
     fee = loaded.get("monthly_fee")
     if type(fee) in (int, float) and 0 < fee <= 10 ** 7:
         data["monthly_fee"] = fee
+    if isinstance(loaded.get("transfers"), list):
+        data["transfers"] = [r for r in loaded["transfers"] if _transfer(r)]
+    size = loaded.get("transfer_mb")
+    if _count(size, MAX_LIMIT_MB):  # 0: the log is switched off
+        data["transfer_mb"] = size
+    if isinstance(loaded.get("transfer_alert"), bool):
+        data["transfer_alert"] = loaded["transfer_alert"]
+    if isinstance(loaded.get("peaks"), dict):
+        data["peaks"] = _peaks(loaded["peaks"])
     percent = loaded.get("warn_percent")
     if _count(percent, 100) and percent in WARN_CHOICES:
         data["warn_percent"] = percent

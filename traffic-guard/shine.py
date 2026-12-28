@@ -261,9 +261,12 @@ def check_link_text(text):
     if not netloc.isascii():
         netloc = netloc.lower().replace(host, host.encode("idna").decode())
     safe = "/?#[]@!$&'()*+,;=:%~"
-    return urllib.parse.urlunsplit((
-        parts.scheme, netloc, urllib.parse.quote(parts.path, safe=safe),
-        urllib.parse.quote(parts.query, safe=safe), ""))
+    try:  # half of a surrogate pair, pasted from a broken page
+        return urllib.parse.urlunsplit((
+            parts.scheme, netloc, urllib.parse.quote(parts.path, safe=safe),
+            urllib.parse.quote(parts.query, safe=safe), ""))
+    except UnicodeError:
+        return None
 
 
 class _SameMethod(urllib.request.HTTPRedirectHandler):
