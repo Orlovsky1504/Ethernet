@@ -13,6 +13,9 @@ import socket
 import struct
 import subprocess
 import tempfile
+import shutil
+import spark_ui
+import spark
 import threading
 import time
 import tkinter as tk
@@ -7150,6 +7153,150 @@ class Version145WindowTests(unittest.TestCase):
                 app.pause_all.assert_called_once_with(expected)
             else:
                 app.pause_all.assert_not_called()
+
+
+class Version146Tests(unittest.TestCase):
+    def test_password_has_every_kind_of_character(self):
+        for signs in (True, False):
+            text = spark.password(16, signs)
+            self.assertEqual(len(text), 16)
+            self.assertTrue(any(c.isdigit() for c in text))
+            self.assertTrue(any(c.isupper() for c in text))
+            self.assertEqual(any(c in spark.SIGNS for c in text), signs)
+        self.assertEqual(len(spark.password(1)), 8)
+
+    def test_strength(self):
+        self.assertEqual(spark.strength("12345678")[1], "очень слабый")
+        self.assertEqual(spark.strength("aaaaaaaaaaaaaaaa")[1], "очень слабый")
+        self.assertEqual(spark.strength(spark.password(20))[1], "надёжный")
+        self.assertEqual(spark.strength("")[0], 0)
+
+    def test_new_programs(self):
+        days = {"2026-01-01": {"old.exe": [1, 1]},
+                "2026-01-02": {"new.exe": [1, 1]}}
+        paths = dict.fromkeys(("old.exe", "new.exe", "svchost.exe", "k.exe"))
+        self.assertEqual(spark.new_programs(
+            paths, {"k.exe"}, days, "2026-01-02"), ["new.exe"])
+
+    def test_last_week_is_complete(self):
+        for day in ("2027-01-04", "2027-01-10"):
+            self.assertEqual(spark.last_week(day),
+                             ("2026-12-28", "2027-01-03"))
+
+    def test_merge_only_adds(self):
+        data = {"days": {"2026-01-02": {"a": [5, 50]}},
+                "archive": {"2026-01": [5, 50]}}
+        copy = {"days": {"2026-01-01": {"a": [1, 2]},
+                         "2026-01-02": {"a": [9, 9]}},
+                "archive": {"2025-12": [7, 7], "2026-01": [10, 11]}}
+        self.assertEqual(spark.merge_history(data, copy), (7, 2))
+        self.assertEqual(data["days"]["2026-01-02"]["a"], [9, 50])
+        self.assertEqual(data["archive"]["2025-12"], [7, 7])
+        self.assertEqual(data["archive"]["2026-01"], [10, 52])
+        self.assertEqual(spark.merge_history(data, copy), (0, 0))
+
+    def test_new_settings_survive_loading(self):
+        kept = {"new_limit": {"mb": 5, "block": True}, "weekly_report": True,
+                "weekly_report_done": "2026-01-05"}
+        self.assertLessEqual(kept.items(), core.clean_state(kept).items())
+        bad = {"new_limit": {"mb": -1}, "weekly_report": "yes",
+               "weekly_report_done": "soon"}
+        self.assertFalse(set(bad) & set(core.clean_state(bad)))
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs a settable time zone")
+    def test_pause_ends_at_midnight_when_the_clocks_change(self):
+        with mock.patch.dict(os.environ, {"TZ": "Europe/Berlin"}):
+            time.tzset()
+            try:
+                for day in ((2026, 3, 29), (2026, 10, 25)):
+                    now = datetime.datetime(*day, 0, 30)
+                    end = datetime.datetime.fromtimestamp(
+                        now.timestamp() + 60 * tools.minutes_to_midnight(now))
+                    self.assertEqual((end.hour, end.minute), (0, 0))
+                    end = datetime.datetime.fromtimestamp(
+                        now.timestamp()
+                        + 60 * smart.parse_pause("до 18:30", now))
+                    self.assertEqual((end.hour, end.minute), (18, 30))
+            finally:
+                os.environ.pop("TZ")
+                time.tzset()
+
+
+class Version146WindowTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.program = os.path.join(folder.name, "a.exe")
+        open(self.program, "w").close()
+        self.root = tk.Tk()
+        with mock.patch.object(main.TrafficMonitor, "start"):
+            self.app = main.App(self.root, os.path.join(folder.name, "s.json"))
+        self.addCleanup(self.root.destroy)
+        self.addCleanup(self.app.stop_tick)
+        self.app.flows = {}
+
+    def test_a_new_program_gets_the_limit_once(self):
+        app = self.app
+        app.set_new_limit(5, False)
+        app.paths["a.exe"] = [self.program]
+        app.new_limit_step()
+        self.assertEqual(app.store.data["limits"]["a.exe"],
+                         {"mb": 5, "block": False})
+        app.apply_limit("a.exe", 0, False)  # removed by the user
+        app.new_limit_step()
+        self.assertNotIn("a.exe", app.store.data["limits"])
+
+    def test_weekly_report_is_written_once(self):
+        app = self.app
+        day = spark.last_week(core.today())[0]
+        app.store.add("a.exe", 1, 1, day=day)
+        app.store.data["weekly_report"] = True
+        app.weekly_report_step()
+        path = os.path.join(app.reports_folder(), f"week-{day}.html")
+        self.assertTrue(os.path.exists(path))
+        os.remove(path)
+        app.weekly_report_step()
+        self.assertFalse(os.path.exists(path))
+
+    def test_live_graph_and_peaks(self):
+        app = self.app
+        app.show_live("a.exe")
+        for bytes_ in (100, 3000, 0):
+            app.flows = {"a.exe": (0, bytes_)}
+            app.spark_step(1.0)
+        self.assertEqual(app.session_peaks["a.exe"][0], 3000)
+        self.assertIn("a.exe", app.peak_lines()[-1])
+
+    def test_menu_of_a_program_from_the_keyboard(self):
+        app = self.app
+        with mock.patch.object(app, "context_menu") as menu:
+            self.assertEqual(app.keyboard_menu(), "break")  # nothing chosen
+            menu.assert_not_called()
+            app.store.add("a.exe", 1, 1)
+            app.refresh()
+            app.tree.selection_set("a.exe")
+            self.root.geometry("1120x740")
+            self.root.update()
+            app.keyboard_menu()
+        event = menu.call_args[0][0]
+        self.assertEqual(app.tree.identify_row(event.y), "a.exe")
+
+    def test_history_comes_back(self):
+        app = self.app
+        app.store.add("a.exe", 10, 20, day="2026-01-01")
+        app.store.save()
+        shutil.copyfile(app.store.path, app.store.path + ".bak")
+        app.store.data["days"].clear()
+        with mock.patch.object(spark_ui.messagebox, "askyesno",
+                               return_value=True), \
+                mock.patch.object(spark_ui.messagebox, "showinfo"):
+            app.restore_history()
+        self.assertEqual(app.store.usage("2026-01-01")["a.exe"], [10, 20])
+
+    def test_functions_are_in_the_search(self):
+        titles = [t for t, _ in self.app.functions()]
+        for title, _ in self.app.spark_functions():
+            self.assertIn(title, titles)
 
 
 if __name__ == "__main__":

@@ -71,7 +71,8 @@ def parse_pause(text, now=None):
         end = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if end <= now:
             end += datetime.timedelta(days=1)
-        return max(int(-(-(end - now).total_seconds() // 60)), 1)
+        # Timestamps, not clock faces: a change of the clocks may lie between.
+        return max(int(-(-(end.timestamp() - now.timestamp()) // 60)), 1)
     match = re.fullmatch(
         r"(?:(\d{1,2}) ?(?:ч|час|часа|часов|h))? ?"
         r"(?:(\d{1,4}) ?(?:м|мин|минут|минуты|m)?)?", plain)
